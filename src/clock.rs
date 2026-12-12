@@ -29,7 +29,7 @@ pub fn short_date() -> String {
     #[cfg(unix)]
     let valid = !unsafe { libc::localtime_r(&seconds, &mut tm) }.is_null();
     #[cfg(windows)]
-    let valid = unsafe { libc::localtime_s(&seconds, &mut tm) } == 0;
+    let valid = unsafe { libc::localtime_s(&mut tm, &seconds) } == 0;
     #[cfg(not(any(unix, windows)))]
     let valid = false;
     if !valid {

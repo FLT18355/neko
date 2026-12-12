@@ -70,7 +70,7 @@ jobs:
           Compress-Archive -Path dist/* -DestinationPath "neko-${{ github.ref_name }}-${{ matrix.name }}.zip"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: neko-${{ matrix.name }}
           if-no-files-found: error
