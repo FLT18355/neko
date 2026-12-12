@@ -658,7 +658,7 @@ fn draw_recent_panel(
             &format!("{:>2}", index + 1),
             Style::new(if active { pink() } else { accent(index) }, background).bold(),
         );
-        let duration = library::duration_text(track.meta.duration);
+        let duration = library::track_duration(track.meta.duration);
         let duration_w = if inner_w >= 20 {
             text_width(&duration)
         } else {

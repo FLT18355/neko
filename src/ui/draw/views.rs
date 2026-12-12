@@ -344,6 +344,33 @@ pub fn draw_modal(
             hover,
             hits,
         ),
+        Modal::MoveFile => draw_input(
+            canvas,
+            app,
+            "移动曲目",
+            "目标文件夹路径（Enter 直接移到音乐根目录）",
+            "Enter 移动 · 留空用第一个音乐目录 · Esc 取消",
+            hover,
+            hits,
+        ),
+        Modal::CopyFile => draw_input(
+            canvas,
+            app,
+            "复制曲目",
+            "目标文件夹路径（Enter 直接复制到音乐根目录）",
+            "Enter 复制 · 留空用第一个音乐目录 · Esc 取消",
+            hover,
+            hits,
+        ),
+        Modal::NewFolder => draw_input(
+            canvas,
+            app,
+            "新建文件夹",
+            "文件夹名字（建在当前目录）",
+            "Enter 创建 · 会放进当前文件夹 · Esc 取消",
+            hover,
+            hits,
+        ),
         Modal::TrackMenu => draw_track_menu(canvas, app, hover, hits),
         Modal::DeleteTrack => draw_delete(canvas, app, hover, hits),
         Modal::CookiesPath => draw_input(
@@ -576,7 +603,7 @@ fn draw_queue(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec
             };
             canvas.put(x + 6, row_y, meter, Style::new(pink(), background).bold());
 
-            let time = library::duration_text(track.meta.duration);
+            let time = library::track_duration(track.meta.duration);
             let time_w = text_width(&time).max(5);
             let artist_w = if width >= 56 { 16 } else { 0 };
             let title_w = width.saturating_sub(10 + artist_w + time_w + 3);
@@ -982,7 +1009,7 @@ fn draw_info(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<
         .as_ref()
         .map(|audio| audio.format.clone())
         .unwrap_or_else(|| "—".into());
-    let duration_text = library::duration_text(duration);
+    let duration_text = library::track_duration(duration);
     let fields = [
         ("格式", ext.as_str(), "编码", codec.as_str()),
         ("码率", bitrate.as_str(), "采样率", sample.as_str()),

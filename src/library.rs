@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -134,7 +135,12 @@ fn walk(dir: &Path, index: &mut Index, out: &mut Vec<Track>, seen: &mut HashSet<
                 .unwrap_or(0);
             let size = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
             let meta = match index.entries.get(&key) {
-                Some(cached) if cached.modified == modified && cached.size == size => {
+                // 旧缓存里 m4a 的时长是 0，遇到就重读一次，顺手把结果补上喵~
+                Some(cached)
+                    if cached.modified == modified
+                        && cached.size == size
+                        && cached.meta.duration > 0.0 =>
+                {
                     cached.meta.clone()
                 }
                 _ => {
@@ -190,6 +196,10 @@ fn read_meta(path: &Path) -> Meta {
             meta.year = tag.date().map(|date| u32::from(date.year)).unwrap_or(0);
             meta.track = tag.track().unwrap_or(0);
         }
+    }
+    if meta.duration <= 0.0 {
+        // lofty 对部分 m4a 读不出时长，手动解一下 mvhd 头喵~
+        meta.duration = mp4_duration(path).unwrap_or(0.0);
     }
     if meta.title.trim().is_empty() {
         meta.title = path
@@ -317,6 +327,15 @@ pub fn duration_text(seconds: f64) -> String {
     }
 }
 
+/// 曲目时长：不知道时显示 --:--，而不是误导人的 00:00 喵~
+pub fn track_duration(seconds: f64) -> String {
+    if seconds > 0.0 {
+        duration_text(seconds)
+    } else {
+        "--:--".into()
+    }
+}
+
 pub fn human_duration(seconds: f64) -> String {
     let total = seconds.max(0.0) as u64;
     if total >= 3600 {
@@ -440,6 +459,91 @@ pub fn subfolders(
         }
     }));
     out
+}
+
+/// 从 MP4 / M4A 的 moov.mvhd 里读时长，lofty 偶尔会返回 0 喵~
+fn mp4_duration(path: &Path) -> Option<f64> {
+    let mut file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut offset = 0u64;
+    while offset + 8 <= len {
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        let mut header = [0u8; 8];
+        file.read_exact(&mut header).ok()?;
+        let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as u64;
+        let kind = &header[4..8];
+        let (box_size, header_len) = match size {
+            0 => (len - offset, 8),
+            1 => {
+                let mut ext = [0u8; 8];
+                file.read_exact(&mut ext).ok()?;
+                (u64::from_be_bytes(ext), 16)
+            }
+            other => (other, 8),
+        };
+        if box_size < header_len || offset + box_size > len {
+            break;
+        }
+        if kind == b"moov" {
+            return moov_duration(&mut file, offset + header_len, offset + box_size);
+        }
+        offset += box_size;
+    }
+    None
+}
+
+fn moov_duration(file: &mut fs::File, start: u64, end: u64) -> Option<f64> {
+    let size = usize::try_from(end.checked_sub(start)?).ok()?;
+    if size == 0 || size > 32 * 1024 * 1024 {
+        return None;
+    }
+    let mut buf = vec![0u8; size];
+    file.seek(SeekFrom::Start(start)).ok()?;
+    file.read_exact(&mut buf).ok()?;
+    let mut pos = 0usize;
+    while pos + 8 <= buf.len() {
+        let box_size =
+            u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as usize;
+        let kind = &buf[pos + 4..pos + 8];
+        if box_size < 8 || pos + box_size > buf.len() {
+            break;
+        }
+        if kind == b"mvhd" {
+            let version = buf[pos + 8];
+            let (timescale_at, duration_at, duration_len) = if version == 1 {
+                (pos + 28, pos + 32, 8)
+            } else {
+                (pos + 20, pos + 24, 4)
+            };
+            if timescale_at + 4 > buf.len() || duration_at + duration_len > buf.len() {
+                return None;
+            }
+            let timescale = u32::from_be_bytes([
+                buf[timescale_at],
+                buf[timescale_at + 1],
+                buf[timescale_at + 2],
+                buf[timescale_at + 3],
+            ]) as f64;
+            let duration = if duration_len == 8 {
+                let mut bytes = [0u8; 8];
+                bytes.copy_from_slice(&buf[duration_at..duration_at + 8]);
+                u64::from_be_bytes(bytes) as f64
+            } else {
+                u32::from_be_bytes([
+                    buf[duration_at],
+                    buf[duration_at + 1],
+                    buf[duration_at + 2],
+                    buf[duration_at + 3],
+                ]) as f64
+            };
+            if timescale > 0.0 && duration > 0.0 {
+                return Some(duration / timescale);
+            }
+            return None;
+        }
+        pos += box_size;
+    }
+    None
 }
 
 #[cfg(test)]

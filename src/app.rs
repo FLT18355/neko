@@ -21,10 +21,12 @@ pub(crate) const EQ_BANDS: [f64; 10] = [
     31.0, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
 ];
 /// 右键曲目行弹出的操作菜单，顺序和 run_track_menu 一致。
-pub(crate) const TRACK_MENU: [(&str, &str); 4] = [
+pub(crate) const TRACK_MENU: [(&str, &str); 6] = [
     ("播放这首", "Enter"),
     ("收藏 / 取消收藏", "f"),
     ("重命名", "F2"),
+    ("移动文件", "Alt+M"),
+    ("复制文件", "Alt+Y"),
     ("删除文件", "Delete"),
 ];
 pub(crate) const EFFECTS: [(&str, &str); 4] = [
@@ -60,6 +62,9 @@ pub(crate) enum Modal {
     DeleteTrack,
     CookiesPath,
     YtdlpPath,
+    MoveFile,
+    CopyFile,
+    NewFolder,
 }
 
 pub struct App {

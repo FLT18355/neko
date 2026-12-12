@@ -6,6 +6,7 @@ use crate::theme;
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn parse_position(text: &str) -> Option<(f64, bool)> {
@@ -124,6 +125,11 @@ impl App {
             Action::RenameTrack => self.begin_rename_track(),
             Action::DeleteTrack => self.begin_delete_track(),
             Action::Download => self.open_download(),
+            Action::OpenFolder => self.open_track_folder(),
+            Action::CopyPath => self.copy_track_path(),
+            Action::MoveFile => self.begin_move_file(),
+            Action::CopyFile => self.begin_copy_file(),
+            Action::NewFolder => self.begin_new_folder(),
             Action::ClearFilter => {
                 if !self.filter.is_empty() {
                     self.filter.clear();
@@ -881,6 +887,9 @@ impl App {
             }
             Modal::AddMusic => self.submit_add_music(),
             Modal::RenameTrack => self.submit_rename_track(),
+            Modal::MoveFile => self.submit_move_file(),
+            Modal::CopyFile => self.submit_copy_file(),
+            Modal::NewFolder => self.submit_new_folder(),
             Modal::CookiesPath => {
                 self.cfg.cookies = self.input.trim().to_string();
                 if let Err(err) = self.cfg.save() {
@@ -1682,6 +1691,14 @@ impl App {
             }
             3 => {
                 self.close_modal();
+                self.begin_move_file();
+            }
+            4 => {
+                self.close_modal();
+                self.begin_copy_file();
+            }
+            5 => {
+                self.close_modal();
                 self.begin_delete_track();
             }
             _ => {}
@@ -1798,6 +1815,204 @@ impl App {
         } else {
             self.notify(format!("已重命名 · {stem}"));
         }
+    }
+
+    /// 让系统文件管理器打开当前曲目所在的文件夹喵~
+    pub(crate) fn open_track_folder(&mut self) {
+        let Some(track) = self.selected_track() else {
+            self.notify("没有选中曲目喵");
+            return;
+        };
+        let Some(dir) = track.path.parent().map(|dir| dir.to_path_buf()) else {
+            self.notify("读不出所在文件夹喵");
+            return;
+        };
+        for opener in ["xdg-open", "open", "termux-open"] {
+            if Command::new(opener)
+                .arg(&dir)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok()
+            {
+                self.notify(format!("打开 · {}", dir.display()));
+                return;
+            }
+        }
+        self.notify(format!("没有文件管理器，路径：{}", dir.display()));
+    }
+
+    /// 复制路径到剪贴板；优先本地工具，实在没有就用 OSC52 喵~
+    pub(crate) fn copy_track_path(&mut self) {
+        let Some(track) = self.selected_track() else {
+            self.notify("没有选中曲目喵");
+            return;
+        };
+        let path = track.path.to_string_lossy().to_string();
+        if copy_to_clipboard(&path) {
+            self.notify("路径已复制喵~");
+        } else {
+            self.notify(format!("复制失败，路径：{path}"));
+        }
+    }
+
+    fn target_dir(&self) -> Option<PathBuf> {
+        let raw = self.input.trim().to_string();
+        if raw.is_empty() {
+            return self.roots().into_iter().next();
+        }
+        Some(config::expand_path(&raw))
+    }
+
+    pub(crate) fn begin_move_file(&mut self) {
+        let Some(track) = self.selected_track().cloned() else {
+            self.notify("没有选中曲目喵");
+            return;
+        };
+        if self.mpv.state.path.as_ref() == Some(&track.path) {
+            self.notify("正在播放这首，先切歌再移动喵");
+            return;
+        }
+        let dir = track
+            .path
+            .parent()
+            .map(|dir| dir.display().to_string())
+            .unwrap_or_default();
+        self.open_modal(Modal::MoveFile);
+        self.set_input(dir);
+    }
+
+    pub(crate) fn submit_move_file(&mut self) {
+        let Some(track) = self.selected_track().cloned() else {
+            self.notify("没有选中曲目喵");
+            self.close_modal();
+            return;
+        };
+        let Some(target_dir) = self.target_dir() else {
+            self.notify("没有可用的音乐目录喵");
+            return;
+        };
+        if let Err(err) = fs::create_dir_all(&target_dir) {
+            self.notify(format!("建不了目标文件夹：{err}"));
+            return;
+        }
+        if !target_dir.is_dir() {
+            self.notify("目标不是文件夹喵");
+            return;
+        }
+        if track.path.parent() == Some(target_dir.as_path()) {
+            self.notify("已经在这个文件夹里啦");
+            return;
+        }
+        let Some(name) = track.path.file_name().map(|name| name.to_owned()) else {
+            self.notify("文件名读不出来喵");
+            return;
+        };
+        let target = target_dir.join(name);
+        if target.exists() {
+            self.notify("目标里已经有同名文件喵");
+            return;
+        }
+        if fs::rename(&track.path, &target).is_err() {
+            // 跨分区时 rename 会失败，退回复制再删除喵~
+            if let Err(err) =
+                fs::copy(&track.path, &target).and_then(|_| fs::remove_file(&track.path))
+            {
+                let _ = fs::remove_file(&target);
+                self.notify(format!("移动失败：{err}"));
+                return;
+            }
+        }
+        self.remap_path(&track.path, &target);
+        self.rescan();
+        self.close_modal();
+        self.notify(format!("已移动 · {}", target_dir.display()));
+    }
+
+    pub(crate) fn begin_copy_file(&mut self) {
+        let Some(track) = self.selected_track().cloned() else {
+            self.notify("没有选中曲目喵");
+            return;
+        };
+        let dir = track
+            .path
+            .parent()
+            .map(|dir| dir.display().to_string())
+            .unwrap_or_default();
+        self.open_modal(Modal::CopyFile);
+        self.set_input(dir);
+    }
+
+    pub(crate) fn submit_copy_file(&mut self) {
+        let Some(track) = self.selected_track().cloned() else {
+            self.notify("没有选中曲目喵");
+            self.close_modal();
+            return;
+        };
+        let Some(target_dir) = self.target_dir() else {
+            self.notify("没有可用的音乐目录喵");
+            return;
+        };
+        if let Err(err) = fs::create_dir_all(&target_dir) {
+            self.notify(format!("建不了目标文件夹：{err}"));
+            return;
+        }
+        if !target_dir.is_dir() {
+            self.notify("目标不是文件夹喵");
+            return;
+        }
+        match copy_audio_file(&track.path, &target_dir) {
+            Ok(target) => {
+                self.rescan();
+                self.close_modal();
+                self.notify(format!("已复制 · {}", target.display()));
+            }
+            Err(err) => self.notify(err),
+        }
+    }
+
+    pub(crate) fn begin_new_folder(&mut self) {
+        self.open_modal(Modal::NewFolder);
+        self.input_clear();
+    }
+
+    pub(crate) fn submit_new_folder(&mut self) {
+        let name = self.input.trim().to_string();
+        if name.is_empty() {
+            self.notify("文件夹名字不能为空喵");
+            return;
+        }
+        if name.contains(['/', '\\']) || name == "." || name == ".." {
+            self.notify("名字里不能有斜杠喵");
+            return;
+        }
+        let base = self
+            .selected_track()
+            .and_then(|track| track.path.parent().map(|dir| dir.to_path_buf()))
+            .or_else(|| {
+                let root = self.roots().into_iter().next()?;
+                if self.view == "all" && !self.folder.is_empty() {
+                    Some(root.join(&self.folder))
+                } else {
+                    Some(root)
+                }
+            });
+        let Some(base) = base else {
+            self.notify("没有可用的音乐目录喵");
+            return;
+        };
+        let target = base.join(&name);
+        if target.exists() {
+            self.notify("同名文件夹已经存在喵");
+            return;
+        }
+        if let Err(err) = fs::create_dir_all(&target) {
+            self.notify(format!("新建文件夹失败：{err}"));
+            return;
+        }
+        self.rescan();
+        self.close_modal();
+        self.notify(format!("已创建 · {}", target.display()));
     }
 
     pub(crate) fn begin_delete_track(&mut self) {
@@ -2200,6 +2415,63 @@ impl App {
             self.dl_rx = Some(rx);
         }
     }
+}
+
+/// 优先用系统剪贴板工具，失败时退回 OSC52（Termux / 大部分现代终端都认）喵~
+fn copy_to_clipboard(text: &str) -> bool {
+    use std::io::Write as _;
+    let tools: [(&str, &[&str]); 4] = [
+        ("wl-copy", &[]),
+        ("xclip", &["-selection", "clipboard"]),
+        ("pbcopy", &[]),
+        ("termux-clipboard-set", &[]),
+    ];
+    for (tool, args) in tools {
+        let Ok(mut child) = Command::new(tool)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        if let Some(mut stdin) = child.stdin.take()
+            && stdin.write_all(text.as_bytes()).is_ok()
+        {
+            drop(stdin);
+            if child.wait().map(|status| status.success()).unwrap_or(false) {
+                return true;
+            }
+        }
+    }
+    let encoded = base64_encode(text.as_bytes());
+    let mut out = std::io::stdout();
+    write!(out, "\x1b]52;c;{encoded}\x07").is_ok() && out.flush().is_ok()
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let first = chunk[0] as u32;
+        let second = chunk.get(1).copied().unwrap_or(0) as u32;
+        let third = chunk.get(2).copied().unwrap_or(0) as u32;
+        let bits = (first << 16) | (second << 8) | third;
+        out.push(TABLE[(bits >> 18) as usize & 63] as char);
+        out.push(TABLE[(bits >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(bits >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[bits as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 fn copy_audio_file(source: &Path, dir: &Path) -> Result<PathBuf, String> {

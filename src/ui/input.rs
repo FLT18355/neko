@@ -108,6 +108,9 @@ fn handle_modal(app: &mut App, key: KeyEvent) {
             | Modal::RenameTrack
             | Modal::CookiesPath
             | Modal::YtdlpPath
+            | Modal::MoveFile
+            | Modal::CopyFile
+            | Modal::NewFolder
     );
     if editing {
         match key.code {

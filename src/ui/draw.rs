@@ -495,7 +495,7 @@ fn draw_library(
             0
         };
         // 宽度够的话在右侧补上时长，扫列表时更有节奏喵~
-        let duration_text = library::duration_text(track.meta.duration);
+        let duration_text = library::track_duration(track.meta.duration);
         let duration_width = if width >= 60 && badge_width > 0 {
             text_width(&duration_text) + 1
         } else {

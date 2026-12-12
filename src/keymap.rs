@@ -63,9 +63,14 @@ pub enum Action {
     RenameTrack,
     DeleteTrack,
     Download,
+    OpenFolder,
+    CopyPath,
+    MoveFile,
+    CopyFile,
+    NewFolder,
 }
 
-pub const ACTIONS: [Action; 61] = [
+pub const ACTIONS: [Action; 66] = [
     Action::Quit,
     Action::PlayPause,
     Action::PlaySelected,
@@ -127,6 +132,11 @@ pub const ACTIONS: [Action; 61] = [
     Action::RenameTrack,
     Action::DeleteTrack,
     Action::Download,
+    Action::OpenFolder,
+    Action::CopyPath,
+    Action::MoveFile,
+    Action::CopyFile,
+    Action::NewFolder,
 ];
 
 pub const DEFAULT_BINDINGS: &[(Action, &str)] = &[
@@ -196,6 +206,11 @@ pub const DEFAULT_BINDINGS: &[(Action, &str)] = &[
     (Action::RenameTrack, "f2"),
     (Action::DeleteTrack, "delete"),
     (Action::Download, "d"),
+    (Action::OpenFolder, "alt+o"),
+    (Action::CopyPath, "alt+c"),
+    (Action::MoveFile, "alt+m"),
+    (Action::CopyFile, "alt+y"),
+    (Action::NewFolder, "alt+n"),
 ];
 
 impl Action {
@@ -262,6 +277,11 @@ impl Action {
             Action::RenameTrack => "rename_track",
             Action::DeleteTrack => "delete_track",
             Action::Download => "download",
+            Action::OpenFolder => "open_folder",
+            Action::CopyPath => "copy_path",
+            Action::MoveFile => "move_file",
+            Action::CopyFile => "copy_file",
+            Action::NewFolder => "new_folder",
         }
     }
 
@@ -328,6 +348,11 @@ impl Action {
             Action::RenameTrack => "重命名选中曲目",
             Action::DeleteTrack => "删除选中曲目",
             Action::Download => "B 站下载页面",
+            Action::OpenFolder => "打开所在文件夹",
+            Action::CopyPath => "复制曲目路径",
+            Action::MoveFile => "移动曲目到目录",
+            Action::CopyFile => "复制曲目到目录",
+            Action::NewFolder => "在音乐目录新建文件夹",
         }
     }
 }
