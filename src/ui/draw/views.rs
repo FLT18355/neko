@@ -322,22 +322,6 @@ pub fn draw_modal(
             hits,
         ),
         Modal::Settings => draw_settings(canvas, app, hover, hits),
-        Modal::Folders => draw_folders(canvas, app, hover, hits),
-        Modal::Playlists => draw_playlists(canvas, app, hover, hits),
-        Modal::PlaylistTracks => draw_playlist_tracks(canvas, app, hover, hits),
-        Modal::PlaylistName => draw_input(
-            canvas,
-            app,
-            if app.playlist_name_target.is_some() {
-                "重命名歌单"
-            } else {
-                "新建歌单"
-            },
-            "歌单名",
-            "Enter 保存 · Esc 取消",
-            hover,
-            hits,
-        ),
         Modal::Equalizer => draw_equalizer(canvas, app, hover, hits),
         Modal::AudioDevice => draw_devices(canvas, app, hover, hits),
         Modal::Stats => draw_stats(canvas, app, hover, hits),
@@ -361,17 +345,6 @@ pub fn draw_modal(
             hover,
             hits,
         ),
-        Modal::Download => draw_input(
-            canvas,
-            app,
-            "从 B 站下载音乐",
-            "关键词 / BV / av / 链接（一次一个 id）",
-            "Enter 搜索，或把输入的 id 列出来让你选格式 · cookies 在设置里改",
-            hover,
-            hits,
-        ),
-        Modal::DownloadList => draw_download(canvas, app, hover, hits),
-        Modal::DownloadFormats => draw_formats(canvas, app, hover, hits),
         Modal::TrackMenu => draw_track_menu(canvas, app, hover, hits),
         Modal::DeleteTrack => draw_delete(canvas, app, hover, hits),
         Modal::CookiesPath => draw_input(
@@ -821,446 +794,553 @@ fn draw_input(
     );
 }
 
-fn draw_download(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<(Hit, Rect)>) {
-    let width = 88;
-    let height = canvas.height().saturating_sub(4).clamp(12, 28);
-    let (x, y, width, height) = frame(canvas, width, height, "B 站音乐下载", hits);
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_download_page(
+    canvas: &mut Canvas,
+    app: &App,
+    x: usize,
+    top: usize,
+    width: usize,
+    height: usize,
+    hover: Option<Hit>,
+    hits: &mut Vec<(Hit, Rect)>,
+) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let show_formats = app.dl_formatting || !app.dl_formats.is_empty();
+    canvas.fill(x, top, width, height, Style::new(txt(), mantle()));
+    let title = if show_formats {
+        format!("{NOTE} B 站音乐下载 · 选择格式")
+    } else {
+        format!("{NOTE} B 站音乐下载")
+    };
+    canvas.border(
+        x,
+        top,
+        width,
+        height,
+        &title,
+        Style::new(surface1(), mantle()),
+    );
+    canvas.put(
+        x + 2,
+        top,
+        &truncate(&format!(" {title} "), width.saturating_sub(4)),
+        Style::new(pink(), mantle()).bold(),
+    );
+
+    let inner_x = x + 2;
+    let inner_w = width.saturating_sub(4);
+    let mut y = top + 2;
+    if y + 1 >= top + height {
+        return;
+    }
+
+    // 搜索框：点击整行聚焦，右侧的小标签提示 Enter 搜索喵~
+    let label = format!("{} 搜索", SEARCH);
+    let label_w = text_width(&label);
+    canvas.put(inner_x, y, &label, Style::new(mauve(), mantle()).bold());
+    let field_x = inner_x + label_w + 2;
+    let field_w = inner_w.saturating_sub(label_w + 2);
+    if field_w > 4 {
+        let field_style = Style::new(
+            if app.dl_editing { txt() } else { sub0() },
+            if app.dl_editing {
+                surface0()
+            } else {
+                surface1()
+            },
+        );
+        canvas.fill(field_x, y, field_w, 1, field_style);
+        let available = field_w.saturating_sub(3).max(1);
+        let chars: Vec<char> = app.input.chars().collect();
+        let cursor = app.input_cursor.min(chars.len());
+        let char_width = |ch: char| UnicodeWidthChar::width(ch).unwrap_or(0);
+        let mut start = 0usize;
+        while start < cursor {
+            let used: usize = chars[start..cursor].iter().map(|ch| char_width(*ch)).sum();
+            if used <= available.saturating_sub(1) {
+                break;
+            }
+            start += 1;
+        }
+        let mut text = String::new();
+        let mut used = 0usize;
+        for ch in &chars[start..] {
+            let w = char_width(*ch);
+            if used + w > available {
+                break;
+            }
+            text.push(*ch);
+            used += w;
+        }
+        let placeholder = text.is_empty() && !app.dl_editing;
+        if placeholder {
+            canvas.put(
+                field_x + 1,
+                y,
+                &truncate("关键词 / BV / av / 链接", field_w.saturating_sub(2)),
+                Style::new(overlay0(), surface1()),
+            );
+        } else {
+            canvas.put(
+                field_x + 1,
+                y,
+                &text,
+                Style::new(txt(), field_style.bg).bold(),
+            );
+        }
+        if app.dl_editing {
+            let cursor_offset: usize = chars[start..cursor].iter().map(|ch| char_width(*ch)).sum();
+            canvas.put(
+                field_x + 1 + cursor_offset.min(available),
+                y,
+                "▌",
+                Style::new(pink(), surface0()).bold(),
+            );
+        }
+        hits.push((Hit::DownloadInput, Rect::new(inner_x, y, inner_w, 1)));
+        let button = " 搜索 Enter ";
+        let button_w = text_width(button);
+        if field_w > button_w + 2 {
+            canvas.put(
+                field_x + field_w - button_w,
+                y,
+                button,
+                Style::new(
+                    if hover == Some(Hit::DownloadSearch) {
+                        pink()
+                    } else {
+                        peach()
+                    },
+                    surface0(),
+                ),
+            );
+            hits.push((
+                Hit::DownloadSearch,
+                Rect::new(field_x + field_w - button_w, y, button_w, 1),
+            ));
+        }
+    }
+    y += 1;
+
     let status = if app.dl_status.is_empty() {
         "输入关键词或 BV 号，Enter 搜索喵"
     } else {
         app.dl_status.as_str()
     };
-    let status_color = if app.dl_searching || app.dl_busy {
+    let status_color = if app.dl_searching || app.dl_busy || app.dl_formatting {
         peach()
-    } else if app.dl_candidates.is_empty() {
+    } else if app.dl_candidates.is_empty() && !show_formats {
         overlay0()
     } else {
         sub1()
     };
-    canvas.put(
-        x + 2,
-        y + 2,
-        &truncate(status, width.saturating_sub(4)),
-        Style::new(status_color, mantle()),
-    );
-    if app.dl_busy {
-        let bar_width = width.saturating_sub(16);
-        let ratio = (app.dl_progress / 100.0).clamp(0.0, 1.0);
-        let filled = (bar_width as f32 * ratio).round() as usize;
-        for column in 0..bar_width {
-            let (ch, color) = if column < filled {
-                ("━", rainbow(column as f64 / bar_width.max(1) as f64))
-            } else {
-                ("─", surface1())
-            };
-            canvas.put(x + 2 + column, y + 3, ch, Style::new(color, mantle()));
-        }
+    if y < top + height {
         canvas.put(
-            x + 2 + bar_width + 2,
-            y + 3,
-            &format!("{:>3.0}%", app.dl_progress),
-            Style::new(peach(), mantle()).bold(),
-        );
-    } else {
-        canvas.put(
-            x + 2,
-            y + 3,
-            &format!("共 {} 首 · 下载目录见设置", app.dl_candidates.len()),
-            Style::new(surface2(), mantle()),
+            inner_x,
+            y,
+            &truncate(status, inner_w),
+            Style::new(status_color, mantle()),
         );
     }
+    y += 1;
 
-    let list_top = y + 5;
-    let list_bottom = y + height.saturating_sub(3);
-    let rows = list_bottom.saturating_sub(list_top);
-    let total = app.dl_candidates.len();
-    if total == 0 {
-        let message = if app.dl_searching {
-            "搜索中… 结果会出现在这里"
-        } else if app.dl_busy {
-            "下载中… 可以关掉弹窗，下载会继续"
-        } else {
-            "还没有结果 · 按 s 返回输入关键词"
-        };
-        canvas.put(
-            x + 2,
-            list_top + 1,
-            &truncate(message, width.saturating_sub(4)),
-            Style::new(overlay0(), mantle()),
-        );
-    } else if rows > 0 {
-        let offset = app
-            .dl_selected
-            .saturating_sub(rows / 2)
-            .min(total.saturating_sub(rows));
-        for (row, candidate) in app.dl_candidates.iter().skip(offset).take(rows).enumerate() {
-            let index = offset + row;
-            let row_y = list_top + row;
-            let selected = index == app.dl_selected;
-            let row_hover = hover == Some(Hit::DownloadRow(index));
-            let background = if app.transparent {
-                mantle()
-            } else if selected {
-                surface0()
-            } else if row_hover {
-                mix(mantle(), surface0(), 0.5)
-            } else if index % 2 == 0 {
-                mix(mantle(), surface0(), 0.22)
-            } else {
-                mantle()
-            };
-            if !app.transparent {
-                canvas.fill(x + 1, row_y, width - 2, 1, Style::new(txt(), background));
-            }
-            canvas.put(
-                x + 1,
-                row_y,
-                if selected {
-                    "▌"
-                } else if row_hover {
-                    "▏"
+    if y < top + height {
+        if app.dl_busy {
+            let bar_width = inner_w.saturating_sub(10);
+            let ratio = (app.dl_progress / 100.0).clamp(0.0, 1.0);
+            let filled = (bar_width as f32 * ratio).round() as usize;
+            for column in 0..bar_width {
+                let (ch, color) = if column < filled {
+                    ("━", rainbow(column as f64 / bar_width.max(1) as f64))
                 } else {
-                    " "
-                },
-                Style::new(if selected { pink() } else { mauve() }, background),
-            );
-            hits.push((
-                Hit::DownloadRow(index),
-                Rect::new(x + 1, row_y, width - 2, 1),
-            ));
-            let checked = app.dl_checked.get(index).copied().unwrap_or(false);
-            let check_style = if checked {
-                Style::new(pink(), background).bold()
-            } else if hover == Some(Hit::DownloadCheck(index)) {
-                Style::new(lavender(), background)
-            } else {
-                Style::new(overlay0(), background)
-            };
-            canvas.put(
-                x + 2,
-                row_y,
-                if checked { "[✓]" } else { "[ ]" },
-                check_style,
-            );
-            hits.push((Hit::DownloadCheck(index), Rect::new(x + 2, row_y, 3, 1)));
-            canvas.put(
-                x + 6,
-                row_y,
-                &format!("{:>2}", index + 1),
-                Style::new(accent(index), background).bold(),
-            );
-            canvas.put(
-                x + 9,
-                row_y,
-                &truncate(&candidate.id, 14),
-                Style::new(
-                    if selected || row_hover {
-                        lavender()
-                    } else {
-                        surface2()
-                    },
-                    background,
-                ),
-            );
-            let meta = if candidate.duration > 0.0 {
-                format!(
-                    "{} · {}",
-                    truncate(&candidate.uploader, 16),
-                    library::duration_text(candidate.duration)
-                )
-            } else {
-                truncate(&candidate.uploader, 20)
-            };
-            let meta_width = text_width(&meta);
-            let title_width = width.saturating_sub(24 + meta_width + 3);
-            let title = if candidate.title == candidate.id {
-                ""
-            } else {
-                candidate.title.as_str()
-            };
-            canvas.put(
-                x + 24,
-                row_y,
-                &truncate(title, title_width),
-                Style::new(
-                    if selected || row_hover {
-                        selected_fg()
-                    } else {
-                        txt()
-                    },
-                    background,
-                )
-                .bold(),
-            );
-            if meta_width + 12 < width {
-                canvas.put(
-                    x + width - meta_width - 2,
-                    row_y,
-                    &meta,
-                    Style::new(surface2(), background),
-                );
+                    ("─", surface1())
+                };
+                canvas.put(inner_x + column, y, ch, Style::new(color, mantle()));
             }
+            canvas.put(
+                inner_x + bar_width + 2,
+                y,
+                &format!("{:>3.0}%", app.dl_progress),
+                Style::new(peach(), mantle()).bold(),
+            );
+        } else if show_formats {
+            canvas.put(
+                inner_x,
+                y,
+                &truncate(
+                    &format!(
+                        "将下载 {} 首 · 选中 id 会作为 -f 参数",
+                        app.dl_pending.len()
+                    ),
+                    inner_w,
+                ),
+                Style::new(surface2(), mantle()),
+            );
+        } else {
+            canvas.put(
+                inner_x,
+                y,
+                &truncate(
+                    &format!(
+                        "共 {} 个候选 · 下载目录 {}",
+                        app.dl_candidates.len(),
+                        app.roots()
+                            .into_iter()
+                            .next()
+                            .unwrap_or_else(crate::config::default_music_dir)
+                            .display()
+                    ),
+                    inner_w,
+                ),
+                Style::new(surface2(), mantle()),
+            );
         }
     }
+    y += 1;
 
-    let limit = x + width - 2;
-    let mut button_x = x + 2;
-    button_x = modal_button(
-        canvas,
-        button_x,
-        y + height - 2,
-        limit,
-        ModalButton::Back,
-        hover,
-        hits,
-    );
-    button_x = modal_button(
-        canvas,
-        button_x,
-        y + height - 2,
-        limit,
-        ModalButton::Download,
-        hover,
-        hits,
-    );
-    let _ = modal_button(
-        canvas,
-        button_x,
-        y + height - 2,
-        limit,
-        ModalButton::Close,
-        hover,
-        hits,
-    );
-    let hint = "空格勾选 · a 全选 · 双击下载";
-    let hint_width = text_width(hint);
-    if hint_width + 34 < width {
+    let list_top = y + 1;
+    let list_bottom = top + height.saturating_sub(2);
+    let rows = list_bottom.saturating_sub(list_top);
+    if show_formats {
+        draw_download_formats(canvas, app, inner_x, inner_w, list_top, rows, hover, hits);
+    } else {
+        draw_download_candidates(canvas, app, inner_x, inner_w, list_top, rows, hover, hits);
+    }
+
+    let hint = if show_formats {
+        "↑/↓ 选格式 · Enter 下载 · Esc 返回候选 · i 改搜索词"
+    } else if app.dl_editing {
+        "Enter 搜索 · Esc 收起输入 · ↑/↓ 翻候选"
+    } else {
+        "i/ 输入 · Space 勾选 · a 全选 · Enter 选格式 · Esc 返回歌曲页"
+    };
+    if top + height >= 2 {
         canvas.put(
-            x + width - hint_width - 2,
-            y + height - 2,
-            hint,
+            inner_x,
+            top + height - 1,
+            &truncate(hint, inner_w),
             Style::new(overlay0(), mantle()),
         );
     }
 }
 
-fn draw_formats(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<(Hit, Rect)>) {
-    let width = 88;
-    let height = canvas.height().saturating_sub(4).clamp(12, 26);
-    let (x, y, width, height) = frame(canvas, width, height, "选择下载格式", hits);
-    let title = app
-        .dl_pending
-        .first()
-        .map(|candidate| {
-            if candidate.title == candidate.id {
-                candidate.id.clone()
-            } else {
-                format!("{} · {}", candidate.id, candidate.title)
-            }
-        })
-        .unwrap_or_default();
-    canvas.put(
-        x + 2,
-        y + 2,
-        &truncate(&title, width.saturating_sub(4)),
-        Style::new(txt(), mantle()).bold(),
-    );
-    let count = app.dl_pending.len();
-    let status = if app.dl_formatting {
-        "正在读取格式列表…"
-    } else if app.dl_status.is_empty() {
-        "选择格式后按 Enter 下载"
-    } else {
-        app.dl_status.as_str()
-    };
-    canvas.put(
-        x + 2,
-        y + 3,
-        &truncate(
-            &format!("{status} · 将下载 {count} 首 · 选中 id 会作为 -f 参数"),
-            width.saturating_sub(4),
-        ),
-        Style::new(if app.dl_formatting { peach() } else { sub1() }, mantle()),
-    );
-
-    let list_top = y + 5;
-    let list_bottom = y + height.saturating_sub(3);
-    let rows = list_bottom.saturating_sub(list_top);
-    if app.dl_formats.is_empty() {
+#[allow(clippy::too_many_arguments)]
+fn draw_download_candidates(
+    canvas: &mut Canvas,
+    app: &App,
+    inner_x: usize,
+    inner_w: usize,
+    list_top: usize,
+    rows: usize,
+    hover: Option<Hit>,
+    hits: &mut Vec<(Hit, Rect)>,
+) {
+    let total = app.dl_candidates.len();
+    if total == 0 {
+        let message = if app.dl_searching {
+            "搜索中… 结果会出现在这里"
+        } else if app.dl_busy {
+            "下载中… 可以切到别的页面，下载会继续"
+        } else {
+            "还没有结果 · 在上面的搜索框输入关键词或 BV 号"
+        };
+        if rows > 0 {
+            canvas.put(
+                inner_x,
+                list_top,
+                &truncate(message, inner_w),
+                Style::new(overlay0(), mantle()),
+            );
+        }
+        return;
+    }
+    if rows == 0 {
+        return;
+    }
+    let offset = app
+        .dl_selected
+        .saturating_sub(rows / 2)
+        .min(total.saturating_sub(rows));
+    for (row, candidate) in app.dl_candidates.iter().skip(offset).take(rows).enumerate() {
+        let index = offset + row;
+        let row_y = list_top + row;
+        let selected = index == app.dl_selected;
+        let row_hover = hover == Some(Hit::DownloadRow(index));
+        let background = if app.transparent {
+            mantle()
+        } else if selected {
+            surface0()
+        } else if row_hover {
+            mix(mantle(), surface0(), 0.5)
+        } else if index.is_multiple_of(2) {
+            mix(mantle(), surface0(), 0.22)
+        } else {
+            mantle()
+        };
+        if !app.transparent {
+            canvas.fill(
+                inner_x - 1,
+                row_y,
+                inner_w + 1,
+                1,
+                Style::new(txt(), background),
+            );
+        }
         canvas.put(
-            x + 2,
-            list_top + 1,
-            if app.dl_formatting {
-                "读取中…"
-            } else {
-                "没有格式，按 s 返回选择曲目"
-            },
-            Style::new(overlay0(), mantle()),
-        );
-    } else if rows > 0 {
-        canvas.put(x + 2, y + 4, "ID", Style::new(surface2(), mantle()));
-        canvas.put(x + 13, y + 4, "类型", Style::new(surface2(), mantle()));
-        canvas.put(x + 19, y + 4, "容器", Style::new(surface2(), mantle()));
-        canvas.put(x + 24, y + 4, "码率", Style::new(surface2(), mantle()));
-        canvas.put(x + 32, y + 4, "大小", Style::new(surface2(), mantle()));
-        canvas.put(x + 41, y + 4, "备注", Style::new(surface2(), mantle()));
-        let offset = app
-            .dl_format_selected
-            .saturating_sub(rows / 2)
-            .min(app.dl_formats.len().saturating_sub(rows));
-        for (row, format) in app.dl_formats.iter().skip(offset).take(rows).enumerate() {
-            let index = offset + row;
-            let row_y = list_top + row;
-            let selected = index == app.dl_format_selected;
-            let row_hover = hover == Some(Hit::FormatRow(index));
-            let background = if app.transparent {
-                mantle()
-            } else if selected {
-                surface0()
+            inner_x - 1,
+            row_y,
+            if selected {
+                "▌"
             } else if row_hover {
-                mix(mantle(), surface0(), 0.5)
-            } else if index % 2 == 0 {
-                mix(mantle(), surface0(), 0.22)
+                "▏"
             } else {
-                mantle()
-            };
-            if !app.transparent {
-                canvas.fill(x + 1, row_y, width - 2, 1, Style::new(txt(), background));
-            }
-            canvas.put(
-                x + 1,
-                row_y,
-                if selected {
-                    "▌"
-                } else if row_hover {
-                    "▏"
+                " "
+            },
+            Style::new(if selected { pink() } else { mauve() }, background),
+        );
+        hits.push((
+            Hit::DownloadRow(index),
+            Rect::new(inner_x - 1, row_y, inner_w + 1, 1),
+        ));
+        let checked = app.dl_checked.get(index).copied().unwrap_or(false);
+        let check_style = if checked {
+            Style::new(pink(), background).bold()
+        } else if hover == Some(Hit::DownloadCheck(index)) {
+            Style::new(lavender(), background)
+        } else {
+            Style::new(overlay0(), background)
+        };
+        canvas.put(
+            inner_x + 1,
+            row_y,
+            if checked { "[✓]" } else { "[ ]" },
+            check_style,
+        );
+        hits.push((
+            Hit::DownloadCheck(index),
+            Rect::new(inner_x + 1, row_y, 3, 1),
+        ));
+        canvas.put(
+            inner_x + 5,
+            row_y,
+            &format!("{:>2}", index + 1),
+            Style::new(accent(index), background).bold(),
+        );
+        canvas.put(
+            inner_x + 8,
+            row_y,
+            &truncate(&candidate.id, 14),
+            Style::new(
+                if selected || row_hover {
+                    lavender()
                 } else {
-                    " "
+                    surface2()
                 },
-                Style::new(if selected { pink() } else { mauve() }, background),
-            );
-            hits.push((Hit::FormatRow(index), Rect::new(x + 1, row_y, width - 2, 1)));
-            let id = if format.id.is_empty() {
-                "自动"
-            } else {
-                format.id.as_str()
-            };
-            canvas.put(
-                x + 2,
-                row_y,
-                &format!("{id:<10}"),
-                Style::new(
-                    if format.id.is_empty() {
-                        pink()
-                    } else {
-                        accent(index)
-                    },
-                    background,
-                )
-                .bold(),
-            );
-            let kind = match (format.audio, format.video) {
-                (true, true) => "音视频",
-                (true, false) => "音频",
-                _ => "视频",
-            };
-            canvas.put(
-                x + 13,
-                row_y,
-                kind,
-                Style::new(if format.video { maroon() } else { lavender() }, background),
-            );
-            canvas.put(
-                x + 19,
-                row_y,
-                &truncate(&format.ext, 4),
-                Style::new(sub1(), background),
-            );
-            let quality = if format.abr > 0.0 {
-                format!("{:.0}k", format.abr)
-            } else if format.height > 0 {
-                format!("{}p", format.height)
-            } else if format.tbr > 0.0 {
-                format!("{:.0}k", format.tbr)
-            } else {
-                "-".into()
-            };
-            canvas.put(
-                x + 24,
-                row_y,
-                &format!("{quality:<7}"),
-                Style::new(peach(), background),
-            );
-            let size = if format.size == 0 {
-                "-".to_string()
-            } else {
-                let mib = format.size as f64 / (1024.0 * 1024.0);
-                let value = if mib >= 1.0 {
-                    format!("{mib:.1}M")
+                background,
+            ),
+        );
+        let meta = if candidate.duration > 0.0 {
+            format!(
+                "{} · {}",
+                truncate(&candidate.uploader, 16),
+                library::duration_text(candidate.duration)
+            )
+        } else {
+            truncate(&candidate.uploader, 20)
+        };
+        let meta_width = text_width(&meta);
+        let title_width = inner_w.saturating_sub(24 + meta_width + 3);
+        let title = if candidate.title == candidate.id {
+            ""
+        } else {
+            candidate.title.as_str()
+        };
+        canvas.put(
+            inner_x + 23,
+            row_y,
+            &truncate(title, title_width),
+            Style::new(
+                if selected || row_hover {
+                    selected_fg()
                 } else {
-                    format!("{:.0}k", format.size as f64 / 1024.0)
-                };
-                if format.size_approx {
-                    format!("~{value}")
-                } else {
-                    value
-                }
-            };
+                    txt()
+                },
+                background,
+            )
+            .bold(),
+        );
+        if meta_width + 12 < inner_w {
             canvas.put(
-                x + 32,
+                inner_x + inner_w - meta_width - 1,
                 row_y,
-                &format!("{size:<8}"),
-                Style::new(
-                    if format.size_approx { yellow() } else { sub1() },
-                    background,
-                ),
-            );
-            canvas.put(
-                x + 41,
-                row_y,
-                &truncate(&format.note, width.saturating_sub(43)),
-                Style::new(overlay0(), background),
+                &meta,
+                Style::new(surface2(), background),
             );
         }
     }
+}
 
-    let limit = x + width - 2;
-    let mut button_x = x + 2;
-    button_x = modal_button(
-        canvas,
-        button_x,
-        y + height - 2,
-        limit,
-        ModalButton::Back,
-        hover,
-        hits,
+#[allow(clippy::too_many_arguments)]
+fn draw_download_formats(
+    canvas: &mut Canvas,
+    app: &App,
+    inner_x: usize,
+    inner_w: usize,
+    list_top: usize,
+    rows: usize,
+    hover: Option<Hit>,
+    hits: &mut Vec<(Hit, Rect)>,
+) {
+    if app.dl_formats.is_empty() {
+        if rows > 0 {
+            canvas.put(
+                inner_x,
+                list_top,
+                if app.dl_formatting {
+                    "读取格式中…"
+                } else {
+                    "没有格式，按 Esc 返回候选"
+                },
+                Style::new(overlay0(), mantle()),
+            );
+        }
+        return;
+    }
+    if rows == 0 {
+        return;
+    }
+    let header_y = list_top;
+    canvas.put(
+        inner_x + 1,
+        header_y,
+        "ID",
+        Style::new(surface2(), mantle()),
     );
-    button_x = modal_button(
-        canvas,
-        button_x,
-        y + height - 2,
-        limit,
-        ModalButton::Download,
-        hover,
-        hits,
+    canvas.put(
+        inner_x + 12,
+        header_y,
+        "类型",
+        Style::new(surface2(), mantle()),
     );
-    let _ = modal_button(
-        canvas,
-        button_x,
-        y + height - 2,
-        limit,
-        ModalButton::Close,
-        hover,
-        hits,
+    canvas.put(
+        inner_x + 18,
+        header_y,
+        "容器",
+        Style::new(surface2(), mantle()),
     );
-    let hint = "回车下载 · ↑/↓ 选格式";
-    let hint_width = text_width(hint);
-    if hint_width + 34 < width {
+    canvas.put(
+        inner_x + 23,
+        header_y,
+        "码率",
+        Style::new(surface2(), mantle()),
+    );
+    canvas.put(
+        inner_x + 31,
+        header_y,
+        "大小",
+        Style::new(surface2(), mantle()),
+    );
+    canvas.put(
+        inner_x + 40,
+        header_y,
+        "备注",
+        Style::new(surface2(), mantle()),
+    );
+    let rows = rows.saturating_sub(1);
+    let offset = app
+        .dl_format_selected
+        .saturating_sub(rows / 2)
+        .min(app.dl_formats.len().saturating_sub(rows));
+    for (row, format) in app.dl_formats.iter().skip(offset).take(rows).enumerate() {
+        let index = offset + row;
+        let row_y = list_top + 1 + row;
+        let selected = index == app.dl_format_selected;
+        let row_hover = hover == Some(Hit::FormatRow(index));
+        let background = if app.transparent {
+            mantle()
+        } else if selected {
+            surface0()
+        } else if row_hover {
+            mix(mantle(), surface0(), 0.5)
+        } else if index.is_multiple_of(2) {
+            mix(mantle(), surface0(), 0.22)
+        } else {
+            mantle()
+        };
+        if !app.transparent {
+            canvas.fill(
+                inner_x - 1,
+                row_y,
+                inner_w + 1,
+                1,
+                Style::new(txt(), background),
+            );
+        }
         canvas.put(
-            x + width - hint_width - 2,
-            y + height - 2,
-            hint,
-            Style::new(overlay0(), mantle()),
+            inner_x - 1,
+            row_y,
+            if selected {
+                "▌"
+            } else if row_hover {
+                "▏"
+            } else {
+                " "
+            },
+            Style::new(if selected { pink() } else { mauve() }, background),
+        );
+        hits.push((
+            Hit::FormatRow(index),
+            Rect::new(inner_x - 1, row_y, inner_w + 1, 1),
+        ));
+        let id = if format.id.is_empty() {
+            "自动"
+        } else {
+            format.id.as_str()
+        };
+        canvas.put(
+            inner_x + 1,
+            row_y,
+            &format!("{id:<10}"),
+            Style::new(
+                if format.id.is_empty() {
+                    pink()
+                } else {
+                    accent(index)
+                },
+                background,
+            ),
+        );
+        let kind = if format.video { "视频" } else { "音频" };
+        canvas.put(inner_x + 12, row_y, kind, Style::new(sub1(), background));
+        canvas.put(
+            inner_x + 18,
+            row_y,
+            &truncate(&format.ext, 4),
+            Style::new(lavender(), background),
+        );
+        let abr = if format.abr > 0.0 {
+            format!("{:.0}k", format.abr)
+        } else if format.tbr > 0.0 {
+            format!("{:.0}k", format.tbr)
+        } else {
+            "-".into()
+        };
+        canvas.put(inner_x + 23, row_y, &abr, Style::new(peach(), background));
+        let size = if format.size == 0 {
+            "-".into()
+        } else {
+            let mb = format.size as f64 / 1024.0 / 1024.0;
+            format!("{}{:.1}M", if format.size_approx { "~" } else { "" }, mb)
+        };
+        canvas.put(inner_x + 31, row_y, &size, Style::new(yellow(), background));
+        canvas.put(
+            inner_x + 40,
+            row_y,
+            &truncate(&format.note, inner_w.saturating_sub(41)),
+            Style::new(surface2(), background),
         );
     }
 }
@@ -1386,147 +1466,6 @@ fn draw_delete(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Ve
     );
 }
 
-fn draw_playlists(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<(Hit, Rect)>) {
-    let width = 72;
-    let height = canvas.height().saturating_sub(4).clamp(8, 24);
-    let (x, y, width, height) = frame(canvas, width, height, "自建歌单", hits);
-    let rows = height.saturating_sub(4);
-    if app.playlists.is_empty() {
-        canvas.put(
-            x + 2,
-            y + 2,
-            "还没有歌单喵，按 n 新建一个",
-            Style::new(overlay0(), mantle()),
-        );
-    } else {
-        let offset = app
-            .playlist_selected
-            .saturating_sub(rows / 2)
-            .min(app.playlists.len().saturating_sub(rows));
-        for (row, list) in app.playlists.iter().skip(offset).take(rows).enumerate() {
-            let index = offset + row;
-            let selected = index == app.playlist_selected;
-            let row_hover = hover == Some(Hit::ModalRow(index));
-            let row_y = y + 2 + row;
-            if selected || row_hover {
-                canvas.fill(x + 1, row_y, width - 2, 1, Style::new(txt(), surface0()));
-            }
-            canvas.put(
-                x + 2,
-                row_y,
-                &format!(
-                    "{:>3}  {}",
-                    index + 1,
-                    truncate(&list.name, width.saturating_sub(24))
-                ),
-                if selected || row_hover {
-                    Style::new(pink(), surface0()).bold()
-                } else {
-                    Style::new(txt(), mantle())
-                },
-            );
-            canvas.put(
-                x + width - 12,
-                row_y,
-                &format!("{} 首", list.songs.len()),
-                Style::new(overlay0(), if selected { surface0() } else { mantle() }),
-            );
-            hits.push((Hit::ModalRow(index), Rect::new(x + 1, row_y, width - 2, 1)));
-        }
-    }
-    let limit = x + width - 2;
-    let mut button_x = x + 2;
-    for button in [
-        ModalButton::New,
-        ModalButton::Rename,
-        ModalButton::Delete,
-        ModalButton::Add,
-    ] {
-        button_x = modal_button(canvas, button_x, y + height - 2, limit, button, hover, hits);
-    }
-    let _ = modal_button(
-        canvas,
-        button_x,
-        y + height - 2,
-        limit,
-        ModalButton::Close,
-        hover,
-        hits,
-    );
-}
-
-fn draw_playlist_tracks(
-    canvas: &mut Canvas,
-    app: &App,
-    hover: Option<Hit>,
-    hits: &mut Vec<(Hit, Rect)>,
-) {
-    let width: usize = 72;
-    let height = canvas.height().saturating_sub(4).clamp(8, 24);
-    let Some(list) = app.playlists.get(app.playlist_selected) else {
-        return;
-    };
-    let title = format!("歌单 · {}", truncate(&list.name, width.saturating_sub(16)));
-    let (x, y, width, height) = frame(canvas, width, height, &title, hits);
-    let rows = height.saturating_sub(4);
-    if list.songs.is_empty() {
-        canvas.put(
-            x + 2,
-            y + 2,
-            "空歌单 · 按 a 加入当前选中曲目",
-            Style::new(overlay0(), mantle()),
-        );
-    } else {
-        let offset = app
-            .playlist_song_selected
-            .saturating_sub(rows / 2)
-            .min(list.songs.len().saturating_sub(rows));
-        let current = app.current_path();
-        for (row, song) in list.songs.iter().skip(offset).take(rows).enumerate() {
-            let index = offset + row;
-            let selected = index == app.playlist_song_selected;
-            let row_hover = hover == Some(Hit::ModalRow(index));
-            let row_y = y + 2 + row;
-            if selected || row_hover {
-                canvas.fill(x + 1, row_y, width - 2, 1, Style::new(txt(), surface0()));
-            }
-            let playing = current
-                .as_ref()
-                .is_some_and(|path| path.to_string_lossy() == *song);
-            let marker = if playing { NOTE } else { " " };
-            canvas.put(
-                x + 2,
-                row_y,
-                &format!(
-                    "{:>3}  {marker} {}",
-                    index + 1,
-                    truncate(&app.title_for(song), width.saturating_sub(12))
-                ),
-                if selected || row_hover {
-                    Style::new(pink(), surface0()).bold()
-                } else {
-                    Style::new(txt(), mantle())
-                },
-            );
-            hits.push((Hit::ModalRow(index), Rect::new(x + 1, row_y, width - 2, 1)));
-        }
-    }
-    let limit = x + width - 2;
-    let mut button_x = x + 2;
-    for button in [ModalButton::Play, ModalButton::Add, ModalButton::Remove] {
-        button_x = modal_button(canvas, button_x, y + height - 2, limit, button, hover, hits);
-    }
-    let _ = modal_button(
-        canvas,
-        button_x,
-        y + height - 2,
-        limit,
-        ModalButton::Close,
-        hover,
-        hits,
-    );
-}
-
 fn draw_dirs(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<(Hit, Rect)>) {
     let dirs = app.dir_list();
     let width = 88;
@@ -1588,78 +1527,6 @@ fn draw_dirs(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<
         x + width.saturating_sub(12),
         y + height - 2,
         x + width - 2,
-        ModalButton::Close,
-        hover,
-        hits,
-    );
-}
-
-fn draw_folders(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<(Hit, Rect)>) {
-    let width = 72;
-    let height = canvas.height().saturating_sub(4).clamp(8, 24);
-    let (x, y, width, height) = frame(canvas, width, height, "文件夹", hits);
-    let rows = height.saturating_sub(4);
-    let folders = app.folder_list();
-    if folders.is_empty() {
-        canvas.put(
-            x + 2,
-            y + 2,
-            "曲库是空的喵，按 o 换个目录",
-            Style::new(overlay0(), mantle()),
-        );
-    } else {
-        let offset = app
-            .folder_selected
-            .saturating_sub(rows / 2)
-            .min(folders.len().saturating_sub(rows));
-        for (row, (name, count)) in folders.iter().skip(offset).take(rows).enumerate() {
-            let index = offset + row;
-            let selected = index == app.folder_selected;
-            let row_hover = hover == Some(Hit::ModalRow(index));
-            let row_y = y + 2 + row;
-            if selected || row_hover {
-                canvas.fill(x + 1, row_y, width - 2, 1, Style::new(txt(), surface0()));
-            }
-            let label = if name.is_empty() { "根目录" } else { name };
-            canvas.put(
-                x + 2,
-                row_y,
-                &format!(
-                    "{:>3}  {}",
-                    index + 1,
-                    truncate(label, width.saturating_sub(24))
-                ),
-                if selected || row_hover {
-                    Style::new(pink(), surface0()).bold()
-                } else {
-                    Style::new(txt(), mantle())
-                },
-            );
-            canvas.put(
-                x + width - 12,
-                row_y,
-                &format!("{count} 首"),
-                Style::new(overlay0(), if selected { surface0() } else { mantle() }),
-            );
-            hits.push((Hit::ModalRow(index), Rect::new(x + 1, row_y, width - 2, 1)));
-        }
-    }
-    let limit = x + width - 2;
-    let mut button_x = x + 2;
-    button_x = modal_button(
-        canvas,
-        button_x,
-        y + height - 2,
-        limit,
-        ModalButton::Open,
-        hover,
-        hits,
-    );
-    let _ = modal_button(
-        canvas,
-        button_x,
-        y + height - 2,
-        limit,
         ModalButton::Close,
         hover,
         hits,

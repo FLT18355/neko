@@ -21,10 +21,9 @@ pub(crate) const EQ_BANDS: [f64; 10] = [
     31.0, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
 ];
 /// 右键曲目行弹出的操作菜单，顺序和 run_track_menu 一致。
-pub(crate) const TRACK_MENU: [(&str, &str); 5] = [
+pub(crate) const TRACK_MENU: [(&str, &str); 4] = [
     ("播放这首", "Enter"),
     ("收藏 / 取消收藏", "f"),
-    ("加入歌单", "a"),
     ("重命名", "F2"),
     ("删除文件", "Delete"),
 ];
@@ -51,10 +50,6 @@ pub(crate) enum Modal {
     DirAdd,
     Seek,
     Settings,
-    Folders,
-    Playlists,
-    PlaylistTracks,
-    PlaylistName,
     Equalizer,
     AudioDevice,
     Stats,
@@ -64,9 +59,6 @@ pub(crate) enum Modal {
     AddMusic,
     RenameTrack,
     DeleteTrack,
-    Download,
-    DownloadList,
-    DownloadFormats,
     CookiesPath,
     YtdlpPath,
 }
@@ -126,13 +118,10 @@ pub struct App {
     pub(crate) browse_selected: usize,
     pub(crate) radio_at: Option<Instant>,
     pub(crate) radio_seq: u64,
-    pub(crate) folder_selected: usize,
+    /// 全部页面顶部列出的子文件夹（含「返回上级」）。
+    pub(crate) folder_entries: Vec<library::Folder>,
     pub(crate) dir_selected: usize,
-    pub(crate) playlists: Vec<crate::config::Playlist>,
-    pub(crate) playlist_selected: usize,
-    pub(crate) playlist_song_selected: usize,
     pub(crate) queue_selected: usize,
-    pub(crate) playlist_name_target: Option<usize>,
     pub(crate) eq_selected: usize,
     pub(crate) device_selected: usize,
     pub(crate) devices: Vec<(String, String)>,
@@ -150,6 +139,8 @@ pub struct App {
     pub(crate) dl_busy: bool,
     pub(crate) dl_status: String,
     pub(crate) dl_progress: f32,
+    /// 下载页是否正在编辑搜索框。
+    pub(crate) dl_editing: bool,
     pub(crate) dl_formats: Vec<crate::download::Format>,
     pub(crate) dl_format_selected: usize,
     pub(crate) dl_pending: Vec<crate::download::Candidate>,
@@ -244,10 +235,11 @@ impl App {
         cfg.theme = theme::set(&cfg.theme).to_string();
         cfg.eq_gains.truncate(EQ_BANDS.len());
         cfg.eq_gains.resize(EQ_BANDS.len(), 0.0);
-        let cached_view = if [
-            "home", "all", "fav", "recent", "folder", "album", "artist", "genre",
-        ]
-        .contains(&cache.view.as_str())
+        let cached_view = if cache.view == "folder" {
+            // 旧版本的文件夹视图并入「全部」页面，目录上下文仍然保留。
+            "all".into()
+        } else if ["home", "all", "fav", "recent", "album", "artist", "genre"]
+            .contains(&cache.view.as_str())
         {
             cache.view.clone()
         } else {
@@ -267,7 +259,6 @@ impl App {
         let cached_last = cache.last_path.clone();
         let had_last = cached_selected.is_some() || cached_last.is_some();
         let bindings = build_bindings(&cfg.keys);
-        let playlists = cfg.playlists.clone();
         if !attached {
             let _ = mpv.apply_mode(&mode);
             // 每次启动都从 1.0x 开始，避免上次调速残留。
@@ -316,6 +307,7 @@ impl App {
             dl_busy: false,
             dl_status: String::new(),
             dl_progress: 0.0,
+            dl_editing: false,
             dl_formats: Vec::new(),
             dl_format_selected: 0,
             dl_pending: Vec::new(),
@@ -357,13 +349,9 @@ impl App {
             browse_selected: 0,
             radio_at: None,
             radio_seq: 0,
-            folder_selected: 0,
+            folder_entries: Vec::new(),
             dir_selected: 0,
-            playlists,
-            playlist_selected: 0,
-            playlist_song_selected: 0,
             queue_selected: 0,
-            playlist_name_target: None,
             eq_selected: 0,
             device_selected: 0,
             devices: Vec::new(),
@@ -412,7 +400,7 @@ impl App {
                     .iter()
                     .position(|&index| app.tracks[index].path == path)
                 {
-                    app.selected = position;
+                    app.select_visible(position);
                 }
                 app.notify("已连接到后台播放喵");
                 restored = true;
@@ -436,7 +424,7 @@ impl App {
                     .iter()
                     .position(|&index| app.tracks[index].path == path)
                 {
-                    app.selected = position;
+                    app.select_visible(position);
                     if !restored {
                         app.notify(format!(
                             "上次听到 · {} · Enter 继续",
@@ -644,7 +632,8 @@ impl App {
                 .toast
                 .as_ref()
                 .is_some_and(|(_, at)| at.elapsed() < TOAST_FADE)
-            || ((self.dl_busy || self.dl_searching) && self.modal == Some(Modal::DownloadList))
+            || (self.view == "download"
+                && (self.dl_busy || self.dl_searching || self.dl_formatting))
     }
 
     /// 打开中的弹窗优先，关闭动画期间继续画即将消失的那个。
@@ -681,7 +670,6 @@ impl App {
             .and_then(|position| usize::try_from(position).ok())
             .unwrap_or(0);
         self.cache.selected_path = selected_path;
-        self.cfg.playlists = self.playlists.clone();
         if let Err(err) = self.cfg.save() {
             eprintln!("保存配置失败：{err}");
         }
@@ -718,6 +706,7 @@ impl App {
         let needle = self.filter.to_lowercase();
         let view = self.view.clone();
         let roots = self.roots();
+        let folder = self.folder.clone();
         let mut visible = Vec::new();
         for (index, track) in self.tracks.iter().enumerate() {
             let in_view = match view.as_str() {
@@ -727,7 +716,10 @@ impl App {
                     .recent
                     .iter()
                     .any(|path| path == &track.path.to_string_lossy()),
-                "folder" => library::relative_folder(&track.path, &roots) == self.folder,
+                "all" if !folder.is_empty() => {
+                    let rel = library::relative_folder(&track.path, &roots);
+                    library::within_folder(&rel, &folder)
+                }
                 "album" => track.meta.album_key() == self.group_filter,
                 "artist" => track.meta.artist == self.group_filter,
                 "genre" => track.meta.genre == self.group_filter,
@@ -749,13 +741,41 @@ impl App {
             }
         }
         self.visible = visible;
-        self.selected = self.selected.min(self.visible.len().saturating_sub(1));
+        // 全部页面在未搜索时把子文件夹顶到最上面，Enter 进入、Space 播放整夹喵~
+        self.folder_entries = if view == "all" && self.filter.is_empty() {
+            library::subfolders(&self.tracks, &roots, &self.folder)
+        } else {
+            Vec::new()
+        };
+        let rows = self.folder_entries.len() + self.visible.len();
+        self.selected = self.selected.min(rows.saturating_sub(1));
+    }
+
+    pub(crate) fn row_count(&self) -> usize {
+        self.folder_entries.len() + self.visible.len()
+    }
+
+    /// 把「可见曲目下标」换算成包含文件夹行的全局选中行喵~
+    pub(crate) fn select_visible(&mut self, position: usize) {
+        let offset = if self.view == "all" {
+            self.folder_entries.len()
+        } else {
+            0
+        };
+        self.selected = (position + offset).min(self.row_count().saturating_sub(1));
     }
 
     pub(crate) fn set_view(&mut self, view: &str) {
         self.view = view.into();
         if !matches!(view, "album" | "artist" | "genre") {
             self.group_filter.clear();
+        }
+        // 点「全部」标签时回到曲库根目录，子文件夹里也能一键回家。
+        if view == "all" {
+            self.folder.clear();
+        }
+        if view != "download" {
+            self.dl_editing = false;
         }
         self.selected = 0;
         if view == "home" {
@@ -805,7 +825,7 @@ impl App {
             "home" => "all",
             "all" => "fav",
             "fav" => "recent",
-            "recent" => "folder",
+            "recent" => "home",
             _ => "home",
         };
         self.set_view(next);
@@ -822,12 +842,12 @@ impl App {
                 (self.home_selected as isize + delta).clamp(0, count as isize - 1) as usize;
             return;
         }
-        if self.visible.is_empty() {
+        let count = self.row_count();
+        if count == 0 {
             self.selected = 0;
             return;
         }
-        let max = self.visible.len() - 1;
-        self.selected = (self.selected as isize + delta).clamp(0, max as isize) as usize;
+        self.selected = (self.selected as isize + delta).clamp(0, count as isize - 1) as usize;
     }
 
     pub(crate) fn select_edge(&mut self, last: bool) {
@@ -838,9 +858,109 @@ impl App {
             }
             return;
         }
-        if !self.visible.is_empty() {
-            self.selected = if last { self.visible.len() - 1 } else { 0 };
+        let count = self.row_count();
+        if count > 0 {
+            self.selected = if last { count - 1 } else { 0 };
         }
+    }
+
+    /// 当前选中的是不是文件夹行；是的话返回它在 folder_entries 里的下标喵~
+    pub(crate) fn selected_folder_index(&self) -> Option<usize> {
+        (self.view == "all" && self.selected < self.folder_entries.len()).then_some(self.selected)
+    }
+
+    pub(crate) fn enter_folder(&mut self, index: usize) {
+        let Some(folder) = self.folder_entries.get(index).cloned() else {
+            return;
+        };
+        self.folder = folder.path;
+        self.rebuild_visible();
+        // 进入目录后跳过「返回上级」，直接落在第一个子文件夹或第一首歌上喵~
+        self.selected = if self.folder.is_empty() {
+            0
+        } else {
+            1.min(self.row_count().saturating_sub(1))
+        };
+        self.notify(format!(
+            "文件夹 · {} · {} 首",
+            if self.folder.is_empty() {
+                "根目录".to_string()
+            } else {
+                self.folder.clone()
+            },
+            self.visible.len()
+        ));
+    }
+
+    pub(crate) fn folder_up(&mut self) -> bool {
+        if self.view != "all" || self.folder.is_empty() {
+            return false;
+        }
+        self.folder = library::parent_folder(&self.folder);
+        self.rebuild_visible();
+        self.selected = if self.folder.is_empty() {
+            0
+        } else {
+            1.min(self.row_count().saturating_sub(1))
+        };
+        self.notify(format!(
+            "文件夹 · {}",
+            if self.folder.is_empty() {
+                "根目录"
+            } else {
+                self.folder.as_str()
+            }
+        ));
+        true
+    }
+
+    pub(crate) fn play_folder(&mut self, index: usize) {
+        let Some(folder) = self.folder_entries.get(index).cloned() else {
+            return;
+        };
+        let roots = self.roots();
+        let queue: Vec<Track> = self
+            .tracks
+            .iter()
+            .filter(|track| {
+                let rel = library::relative_folder(&track.path, &roots);
+                library::within_folder(&rel, &folder.path)
+            })
+            .cloned()
+            .collect();
+        if queue.is_empty() {
+            self.notify("这个文件夹里没有歌喵");
+            return;
+        }
+        let count = queue.len();
+        self.start_queue(queue, 0);
+        self.notify(format!("播放文件夹 · {} · {count} 首", folder.label));
+    }
+
+    pub(crate) fn root_folders(&self) -> Vec<library::Folder> {
+        library::subfolders(&self.tracks, &self.roots(), "")
+    }
+
+    pub(crate) fn total_folders(&self) -> usize {
+        library::folders(&self.tracks, &self.roots())
+            .into_iter()
+            .filter(|(name, _)| !name.is_empty())
+            .count()
+    }
+
+    pub(crate) fn open_home_folder(&mut self, index: usize) {
+        let Some(folder) = self.root_folders().get(index).cloned() else {
+            return;
+        };
+        self.view = "all".into();
+        self.folder = folder.path;
+        self.selected = 0;
+        self.rebuild_visible();
+        self.notify(format!(
+            "文件夹 · {} · {} 首",
+            folder.label,
+            self.visible.len()
+        ));
     }
 
     pub(crate) fn current_path(&self) -> Option<PathBuf> {
@@ -917,8 +1037,16 @@ impl App {
         if self.view == "home" {
             return self.home_recent_track(self.home_selected);
         }
+        let offset = if self.view == "all" {
+            self.folder_entries.len()
+        } else {
+            0
+        };
+        if self.selected < offset {
+            return None;
+        }
         self.visible
-            .get(self.selected)
+            .get(self.selected - offset)
             .map(|&index| &self.tracks[index])
     }
 
@@ -935,13 +1063,7 @@ impl App {
             "home" => "首页".into(),
             "fav" => "收藏".into(),
             "recent" => "最近".into(),
-            "folder" => {
-                if self.folder.is_empty() {
-                    "文件夹 · 根目录".into()
-                } else {
-                    format!("文件夹 · {}", self.folder)
-                }
-            }
+            "download" => "B 站下载".into(),
             "album" | "artist" | "genre" => {
                 let kind = match self.view.as_str() {
                     "album" => "专辑",
@@ -960,7 +1082,13 @@ impl App {
                     format!("{kind} · {label}")
                 }
             }
-            _ => "全部歌曲".into(),
+            _ => {
+                if self.folder.is_empty() {
+                    "全部歌曲".into()
+                } else {
+                    format!("全部 · {}", self.folder)
+                }
+            }
         }
     }
 

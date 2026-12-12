@@ -93,7 +93,9 @@ impl App {
             Action::ViewAll => self.set_view("all"),
             Action::ViewFav => self.set_view("fav"),
             Action::ViewRecent => self.set_view("recent"),
-            Action::ViewFolder => self.open_modal(Modal::Folders),
+            Action::FolderUp => {
+                self.folder_up();
+            }
             Action::Home => self.set_view("home"),
             Action::CycleView => self.cycle_view(),
             Action::Search => self.open_modal(Modal::Search),
@@ -115,7 +117,6 @@ impl App {
             Action::Help => self.open_modal(Modal::Help),
             Action::Rating => self.rate_selected(),
             Action::Stats => self.open_modal(Modal::Stats),
-            Action::Playlists => self.open_modal(Modal::Playlists),
             Action::AudioDevice => self.open_modal(Modal::AudioDevice),
             Action::Theme => self.cycle_theme(),
             Action::Keybindings => self.open_modal(Modal::Keybindings),
@@ -128,6 +129,8 @@ impl App {
                     self.filter.clear();
                     self.rebuild_visible();
                     self.notify("已清除搜索");
+                } else {
+                    self.folder_up();
                 }
             }
         }
@@ -143,16 +146,29 @@ impl App {
             self.start_queue(queue, position);
             return;
         }
+        if let Some(index) = self.selected_folder_index() {
+            self.enter_folder(index);
+            return;
+        }
         if self.visible.is_empty() {
             self.notify("这里没有歌喵，换个视图或目录吧");
             return;
         }
+        let offset = if self.view == "all" {
+            self.folder_entries.len()
+        } else {
+            0
+        };
+        let position = self
+            .selected
+            .saturating_sub(offset)
+            .min(self.visible.len() - 1);
         let queue: Vec<_> = self
             .visible
             .iter()
             .map(|&index| self.tracks[index].clone())
             .collect();
-        self.start_queue(queue, self.selected);
+        self.start_queue(queue, position);
     }
 
     pub(crate) fn play_home_recent(&mut self, position: usize) {
@@ -174,14 +190,6 @@ impl App {
         }
         let position = position.min(queue.len() - 1);
         self.start_queue(queue, position);
-    }
-
-    pub(crate) fn open_home_playlist(&mut self, position: usize) {
-        if position >= self.playlists.len() {
-            return;
-        }
-        self.playlist_selected = position;
-        self.open_modal(Modal::PlaylistTracks);
     }
 
     pub(crate) fn start_queue(&mut self, queue: Vec<library::Track>, position: usize) {
@@ -210,6 +218,10 @@ impl App {
     }
 
     pub(crate) fn play_or_toggle(&mut self) {
+        if let Some(index) = self.selected_folder_index() {
+            self.play_folder(index);
+            return;
+        }
         if self.mpv.state.path.is_none() {
             self.play_selected();
             return;
@@ -437,7 +449,7 @@ impl App {
                 .iter()
                 .position(|&index| self.tracks[index].path == path)
         {
-            self.selected = position;
+            self.select_visible(position);
         }
         let label = match self.sort.as_str() {
             "path" => "路径",
@@ -579,7 +591,7 @@ impl App {
                 .iter()
                 .position(|&index| self.tracks[index].path == path)
         {
-            self.selected = position;
+            self.select_visible(position);
         }
         self.notify(format!(
             "扫描完成 · {} 首 · {} 个目录",
@@ -656,7 +668,7 @@ impl App {
             .into_iter()
             .next()
             .unwrap_or_else(config::default_music_dir);
-        let path = dir.join("neko-歌单.m3u");
+        let path = dir.join("neko-队列.m3u");
         match library::write_m3u(&path, &tracks) {
             Ok(()) => self.notify(format!("已导出 {} 首 · {}", tracks.len(), path.display())),
             Err(err) => self.notify(format!("导出失败：{err}")),
@@ -693,25 +705,6 @@ impl App {
                 self.setting_selected = self.setting_selected.min(self.settings_rows().len() - 1);
                 self.input_clear();
             }
-            Modal::Playlists => {
-                self.playlist_selected = self
-                    .playlist_selected
-                    .min(self.playlists.len().saturating_sub(1));
-                self.input_clear();
-            }
-            Modal::PlaylistTracks => {
-                self.playlist_song_selected = 0;
-                self.input_clear();
-            }
-            Modal::PlaylistName => {}
-            Modal::Folders => {
-                let folders = self.folder_list();
-                self.folder_selected = folders
-                    .iter()
-                    .position(|(name, _)| *name == self.folder)
-                    .unwrap_or(0);
-                self.input_clear();
-            }
             Modal::Equalizer => {
                 self.eq_selected = 0;
                 self.input_clear();
@@ -741,18 +734,7 @@ impl App {
                     .min(keymap::ACTIONS.len().saturating_sub(1));
                 self.input_clear();
             }
-            Modal::Download => {}
-            Modal::DownloadList => {
-                self.dl_selected = self
-                    .dl_selected
-                    .min(self.dl_candidates.len().saturating_sub(1));
-            }
             Modal::TrackMenu => self.track_menu_selected = 0,
-            Modal::DownloadFormats => {
-                self.dl_format_selected = self
-                    .dl_format_selected
-                    .min(self.dl_formats.len().saturating_sub(1));
-            }
             Modal::CookiesPath => self.set_input(self.cfg.cookies.clone()),
             Modal::YtdlpPath => self.set_input(self.cfg.ytdlp.clone()),
             _ => self.input_clear(),
@@ -901,10 +883,8 @@ impl App {
                 }
                 self.close_modal();
             }
-            Modal::PlaylistName => self.submit_playlist_name(),
             Modal::AddMusic => self.submit_add_music(),
             Modal::RenameTrack => self.submit_rename_track(),
-            Modal::Download => self.start_download_search(),
             Modal::CookiesPath => {
                 self.cfg.cookies = self.input.trim().to_string();
                 if let Err(err) = self.cfg.save() {
@@ -949,171 +929,6 @@ impl App {
         }
         let position = self.mpv.state.time_pos.unwrap_or(0.0) + self.lrc_offset;
         Some((lrc.index_at(position).unwrap_or(0), &lrc.lines))
-    }
-
-    pub(crate) fn playlist_move(&mut self, delta: isize) {
-        let count = self.playlists.len();
-        if count == 0 {
-            return;
-        }
-        self.playlist_selected = (self.playlist_selected as isize + delta)
-            .clamp(0, count.saturating_sub(1) as isize) as usize;
-    }
-
-    pub(crate) fn open_playlist_tracks(&mut self) {
-        if self.playlists.get(self.playlist_selected).is_none() {
-            self.notify("还没有歌单喵，按 n 新建");
-            return;
-        }
-        self.playlist_song_selected = 0;
-        self.open_modal(Modal::PlaylistTracks);
-    }
-
-    pub(crate) fn begin_playlist_create(&mut self) {
-        self.playlist_name_target = None;
-        self.input_clear();
-        self.open_modal(Modal::PlaylistName);
-    }
-
-    pub(crate) fn begin_playlist_rename(&mut self) {
-        let Some(list) = self.playlists.get(self.playlist_selected) else {
-            self.notify("没有选中的歌单喵");
-            return;
-        };
-        self.playlist_name_target = Some(self.playlist_selected);
-        self.set_input(list.name.clone());
-        self.open_modal(Modal::PlaylistName);
-    }
-
-    pub(crate) fn submit_playlist_name(&mut self) {
-        let name = self.input.trim().to_string();
-        if name.is_empty() {
-            self.notify("歌单名不能为空喵");
-            return;
-        }
-        match self.playlist_name_target.take() {
-            None => self.playlists.push(config::Playlist {
-                name: name.clone(),
-                songs: Vec::new(),
-            }),
-            Some(index) => {
-                let Some(list) = self.playlists.get_mut(index) else {
-                    self.notify("歌单不见了喵");
-                    return;
-                };
-                list.name = name.clone();
-            }
-        }
-        self.persist_playlists();
-        self.notify(format!("歌单 · {name}"));
-        self.close_modal();
-        self.open_modal(Modal::Playlists);
-    }
-
-    pub(crate) fn delete_playlist(&mut self) {
-        if self.playlists.is_empty() {
-            return;
-        }
-        let removed = self.playlists.remove(self.playlist_selected);
-        self.persist_playlists();
-        self.notify(format!("已删除歌单 · {}", removed.name));
-        self.playlist_selected = self
-            .playlist_selected
-            .min(self.playlists.len().saturating_sub(1));
-    }
-
-    pub(crate) fn add_to_playlist(&mut self) {
-        let Some(track) = self.selected_track().cloned() else {
-            self.notify("没有选中曲目喵");
-            return;
-        };
-        let Some(list) = self.playlists.get_mut(self.playlist_selected) else {
-            self.notify("先新建一个歌单喵");
-            return;
-        };
-        if list.add(&track.path) {
-            let name = list.name.clone();
-            self.persist_playlists();
-            self.notify(format!("已加入「{name}」· {}", track.title));
-        } else {
-            self.notify("这首已经在歌单里了喵");
-        }
-    }
-
-    pub(crate) fn remove_playlist_song(&mut self) {
-        let index = self.playlist_song_selected;
-        let Some(list) = self.playlists.get_mut(self.playlist_selected) else {
-            return;
-        };
-        let Some(path) = list.remove(index) else {
-            return;
-        };
-        let remaining = list.songs.len();
-        self.persist_playlists();
-        self.playlist_song_selected = self.playlist_song_selected.min(remaining.saturating_sub(1));
-        self.notify(format!("已移出 · {}", self.title_for(&path)));
-    }
-
-    pub(crate) fn play_playlist(&mut self, position: usize) {
-        let Some(list) = self.playlists.get(self.playlist_selected).cloned() else {
-            return;
-        };
-        let queue: Vec<library::Track> = list
-            .songs
-            .iter()
-            .filter_map(|song| {
-                self.tracks
-                    .iter()
-                    .find(|track| track.path.to_string_lossy() == *song)
-                    .cloned()
-            })
-            .collect();
-        if queue.is_empty() {
-            self.notify("歌单里的歌都不在曲库里喵");
-            return;
-        }
-        let position = position.min(queue.len() - 1);
-        self.start_queue(queue, position);
-    }
-
-    fn persist_playlists(&mut self) {
-        self.cfg.playlists = self.playlists.clone();
-        if let Err(err) = self.cfg.save() {
-            self.notify(format!("保存歌单失败：{err}"));
-        }
-    }
-
-    pub(crate) fn folder_list(&self) -> Vec<(String, usize)> {
-        library::folders(&self.tracks, &self.roots())
-    }
-
-    pub(crate) fn folder_move(&mut self, delta: isize) {
-        let count = self.folder_list().len();
-        if count == 0 {
-            return;
-        }
-        self.folder_selected = (self.folder_selected as isize + delta)
-            .clamp(0, count.saturating_sub(1) as isize) as usize;
-    }
-
-    pub(crate) fn select_folder(&mut self) {
-        let folders = self.folder_list();
-        let Some((name, _)) = folders.get(self.folder_selected) else {
-            self.notify("没有文件夹喵");
-            return;
-        };
-        self.folder = name.clone();
-        self.set_view("folder");
-        let count = self.visible.len();
-        self.notify(format!(
-            "文件夹 · {} · {count} 首",
-            if self.folder.is_empty() {
-                "根目录".to_string()
-            } else {
-                self.folder.clone()
-            }
-        ));
-        self.close_modal();
     }
 
     pub(crate) fn open_browse(&mut self) {
@@ -1854,14 +1669,9 @@ impl App {
             }
             2 => {
                 self.close_modal();
-                self.open_modal(Modal::Playlists);
-                self.notify("选一个歌单，按 a 加入当前曲目喵");
-            }
-            3 => {
-                self.close_modal();
                 self.begin_rename_track();
             }
-            4 => {
+            3 => {
                 self.close_modal();
                 self.begin_delete_track();
             }
@@ -2027,13 +1837,6 @@ impl App {
                 *item = new_key.clone();
             }
         }
-        for list in &mut self.playlists {
-            for song in &mut list.songs {
-                if *song == old_key {
-                    *song = new_key.clone();
-                }
-            }
-        }
         for item in &mut self.cache.recent {
             if *item == old_key {
                 *item = new_key.clone();
@@ -2059,7 +1862,6 @@ impl App {
         if self.last_path.as_deref() == Some(old) {
             self.last_path = Some(new.to_path_buf());
         }
-        self.cfg.playlists = self.playlists.clone();
         let _ = self.cfg.save();
         let _ = self.cache.save();
     }
@@ -2067,9 +1869,6 @@ impl App {
     fn forget_path(&mut self, path: &Path) {
         let key = path.to_string_lossy().to_string();
         self.cfg.favorites.retain(|item| item != &key);
-        for list in &mut self.playlists {
-            list.songs.retain(|song| song != &key);
-        }
         self.cache.recent.retain(|item| item != &key);
         self.cache.plays.remove(&key);
         self.cache.ratings.remove(&key);
@@ -2082,22 +1881,29 @@ impl App {
         if self.last_path.as_deref() == Some(path) {
             self.last_path = None;
         }
-        self.cfg.playlists = self.playlists.clone();
         let _ = self.cfg.save();
         let _ = self.cache.save();
     }
 
     pub(crate) fn open_download(&mut self) {
-        if self.dl_formatting || (!self.dl_formats.is_empty() && !self.dl_pending.is_empty()) {
-            self.open_modal(Modal::DownloadFormats);
-            return;
+        // 下载器现在是独立页面喵~ 打开时直接聚焦搜索框，想翻列表按 Esc 收起焦点。
+        if self.view != "download" {
+            self.view = "download".into();
+            self.selected = 0;
         }
-        if self.dl_busy || self.dl_searching || !self.dl_candidates.is_empty() {
-            self.open_modal(Modal::DownloadList);
-            return;
+        self.dl_editing =
+            self.dl_candidates.is_empty() && self.dl_formats.is_empty() && !self.dl_formatting;
+        if self.input.is_empty() && self.dl_status.is_empty() {
+            self.dl_status = "输入关键词或 BV 号，Enter 搜索喵".into();
         }
-        self.open_modal(Modal::Download);
-        self.input_clear();
+    }
+
+    pub(crate) fn leave_download(&mut self) {
+        self.dl_editing = false;
+        // 回到歌曲页时保留原来的文件夹上下文，不要每次都跳回根目录喵~
+        self.view = "all".into();
+        self.selected = 0;
+        self.rebuild_visible();
     }
 
     pub(crate) fn start_download_search(&mut self) {
@@ -2114,6 +1920,13 @@ impl App {
             self.notify("一次只能输入一个 id 喵");
             return;
         }
+        self.view = "download".into();
+        self.dl_editing = false;
+        // 新的搜索要丢掉上一轮的格式表，否则页面会一直停在选格式状态喵~
+        self.dl_formats.clear();
+        self.dl_pending.clear();
+        self.dl_formatting = false;
+        self.dl_rx = None;
         if let Some(items) = crate::download::direct_candidates(&raw) {
             self.dl_candidates.clear();
             self.dl_checked.clear();
@@ -2133,7 +1946,6 @@ impl App {
         let cookies = crate::download::cookie_file(&self.cfg.cookies);
         let limit = self.cfg.download_limit;
         self.dl_rx = Some(crate::download::spawn_search(ytdlp, cookies, limit, raw));
-        self.open_modal(Modal::DownloadList);
     }
 
     pub(crate) fn start_download(
@@ -2171,7 +1983,7 @@ impl App {
         self.dl_rx = Some(crate::download::spawn_download(
             ytdlp, cookies, dir, items, format,
         ));
-        self.notify("开始下载 · 关掉弹窗也会继续喵");
+        self.notify("开始下载 · 切到别的页面也会继续喵");
     }
 
     pub(crate) fn download_selected(&mut self) {
@@ -2216,18 +2028,27 @@ impl App {
         let cookies = crate::download::cookie_file(&self.cfg.cookies);
         let url = self.dl_pending[0].url.clone();
         self.dl_rx = Some(crate::download::spawn_formats(ytdlp, cookies, url));
-        self.open_modal(Modal::DownloadFormats);
+        self.view = "download".into();
+        self.dl_editing = false;
     }
 
     pub(crate) fn back_from_formats(&mut self) {
         if self.dl_from_search && !self.dl_candidates.is_empty() {
-            self.open_modal(Modal::DownloadList);
+            self.dl_formats.clear();
+            self.dl_pending.clear();
+            self.dl_formatting = false;
+            self.dl_rx = None;
+            self.dl_status = format!(
+                "共 {} 个候选 · 空格勾选 · Enter 选格式",
+                self.dl_candidates.len()
+            );
         } else {
             self.dl_formats.clear();
             self.dl_pending.clear();
             self.dl_formatting = false;
             self.dl_rx = None;
-            self.open_modal(Modal::Download);
+            self.dl_status = "输入关键词或 BV 号，Enter 搜索喵".into();
+            self.dl_editing = true;
         }
     }
 
@@ -2256,7 +2077,6 @@ impl App {
             .map(|format| format.id.clone());
         let items = std::mem::take(&mut self.dl_pending);
         self.start_download(items, format);
-        self.open_modal(Modal::DownloadList);
     }
 
     pub(crate) fn toggle_download_check(&mut self) {

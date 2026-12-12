@@ -421,9 +421,9 @@ fn draw_home_chips(
         chip_x,
         y,
         limit,
-        &format!("{LIST} 歌单"),
+        &format!("{FOLDER} 文件夹"),
         yellow(),
-        Some(Hit::HomePlaylists),
+        Some(Hit::HomeFolders),
         hover,
         hits,
     );
@@ -481,7 +481,7 @@ fn draw_stats(
         ("曲库", format!("{} 首", app.tracks.len()), lavender()),
         ("收藏", format!("{} 首", app.cfg.favorites.len()), maroon()),
         ("最近", format!("{} 首", app.cache.recent.len()), peach()),
-        ("歌单", format!("{} 个", app.playlists.len()), yellow()),
+        ("文件夹", format!("{} 个", app.total_folders()), yellow()),
         ("收听", short_duration(app.cache.total_seconds), pink()),
     ];
     let columns = if inner_w >= 76 {
@@ -558,7 +558,7 @@ fn draw_lists(
             1 => draw_favorites_panel(
                 canvas, app, cx, top, column_w, height, &favorites, hover, hits,
             ),
-            _ => draw_playlists_panel(canvas, app, cx, top, column_w, height, hover, hits),
+            _ => draw_folders_panel(canvas, app, cx, top, column_w, height, hover, hits),
         }
     }
 }
@@ -762,7 +762,7 @@ fn draw_favorites_panel(
     }
 }
 
-fn draw_playlists_panel(
+fn draw_folders_panel(
     canvas: &mut Canvas,
     app: &App,
     x: usize,
@@ -772,7 +772,7 @@ fn draw_playlists_panel(
     hover: Option<Hit>,
     hits: &mut Vec<(Hit, Rect)>,
 ) {
-    let title = format!("{LIST} 自建歌单");
+    let title = format!("{FOLDER} 文件夹");
     let (inner_x, inner_y) = panel(
         canvas,
         x,
@@ -781,31 +781,32 @@ fn draw_playlists_panel(
         height,
         &title,
         yellow(),
-        Some(Hit::HomePlaylists),
+        Some(Hit::HomeFolders),
         hits,
     );
     let inner_w = width.saturating_sub(4);
     let rows = height.saturating_sub(2);
-    if app.playlists.is_empty() {
+    let folders = app.root_folders();
+    if folders.is_empty() {
         centered_hint(
             canvas,
             inner_x,
             inner_y,
             inner_w,
             rows,
-            "还没有歌单",
-            "Ctrl+P 新建一个",
+            "还没有子文件夹",
+            "曲库根目录的歌曲都在「全部」",
             overlay0(),
         );
         return;
     }
-    for (index, playlist) in app.playlists.iter().take(rows).enumerate() {
+    for (index, folder) in folders.iter().take(rows).enumerate() {
         let y = inner_y + index;
-        let hovered = hover == Some(Hit::HomePlaylist(index));
+        let hovered = hover == Some(Hit::HomeFolder(index));
         let background = if app.transparent {
             mantle()
         } else if hovered {
-            mix(mantle(), surface0(), 0.6)
+            mix(mantle(), surface0(), 0.8)
         } else if index % 2 == 1 {
             mix(mantle(), surface0(), 0.18)
         } else {
@@ -815,19 +816,25 @@ fn draw_playlists_panel(
         canvas.put(
             inner_x,
             y,
-            NOTE,
-            Style::new(accent(index + 1), background).bold(),
+            if hovered { "▏" } else { " " },
+            Style::new(if hovered { pink() } else { mauve() }, background),
         );
-        let count = format!("{} 首", playlist.songs.len());
+        canvas.put(
+            inner_x + 1,
+            y,
+            FOLDER,
+            Style::new(if hovered { pink() } else { peach() }, background).bold(),
+        );
+        let count = format!("{} 首", folder.count);
         let count_w = text_width(&count);
-        let name_w = inner_w.saturating_sub(3 + count_w + 2);
+        let name_w = inner_w.saturating_sub(4 + count_w + 2);
         canvas.put(
             inner_x + 3,
             y,
-            &truncate(&playlist.name, name_w),
-            Style::new(if hovered { txt() } else { sub1() }, background).bold(),
+            &truncate(&folder.label, name_w),
+            Style::new(if hovered { selected_fg() } else { sub1() }, background).bold(),
         );
-        if count_w + 3 < inner_w {
+        if count_w + 4 < inner_w {
             canvas.put(
                 inner_x + inner_w - count_w,
                 y,
@@ -835,7 +842,7 @@ fn draw_playlists_panel(
                 Style::new(surface2(), background),
             );
         }
-        hits.push((Hit::HomePlaylist(index), Rect::new(inner_x, y, inner_w, 1)));
+        hits.push((Hit::HomeFolder(index), Rect::new(inner_x, y, inner_w, 1)));
     }
 }
 

@@ -34,6 +34,7 @@ pub const SEARCH: &str = "\u{f002}";
 pub const VOL: &str = "\u{f028}";
 pub const MUTE: &str = "\u{f026}";
 pub const LIST: &str = "\u{f03a}";
+pub const FOLDER: &str = "\u{f07b}";
 pub const CLOCK: &str = "\u{f017}";
 pub const PAW: &str = "\u{f1b0}";
 pub const EXPAND: &str = "\u{f065}";
@@ -320,11 +321,6 @@ pub enum ModalButton {
     Close,
     Confirm,
     Cancel,
-    New,
-    Rename,
-    Delete,
-    Add,
-    Play,
     Reset,
     Clear,
     Apply,
@@ -334,8 +330,6 @@ pub enum ModalButton {
     MoveDown,
     Remove,
     Open,
-    Download,
-    Back,
 }
 
 impl ModalButton {
@@ -344,11 +338,6 @@ impl ModalButton {
             Self::Close => "关闭 Esc",
             Self::Confirm => "确定 Enter",
             Self::Cancel => "取消 Esc",
-            Self::New => "新建 n",
-            Self::Rename => "改名 r",
-            Self::Delete => "删除 x",
-            Self::Add => "加入 a",
-            Self::Play => "播放 Enter",
             Self::Reset => "恢复 r",
             Self::Clear => "清空 x",
             Self::Apply => "应用 Enter",
@@ -358,8 +347,6 @@ impl ModalButton {
             Self::MoveDown => "下移 J",
             Self::Remove => "移出 d",
             Self::Open => "打开 Enter",
-            Self::Download => "下载 Enter",
-            Self::Back => "返回 s",
         }
     }
 }
@@ -368,6 +355,8 @@ impl ModalButton {
 pub enum Hit {
     Tab(usize),
     Row(usize),
+    FolderRow(usize),
+    FolderPlay(usize),
     PlayPause,
     Prev,
     Next,
@@ -400,9 +389,9 @@ pub enum Hit {
     QueueRow(usize),
     HomeRecent(usize),
     HomeFavorite(usize),
-    HomePlaylist(usize),
+    HomeFolder(usize),
     HomeStats,
-    HomePlaylists,
+    HomeFolders,
     SettingRow(usize),
     SettingLeft(usize),
     SettingRight(usize),
@@ -414,6 +403,8 @@ pub enum Hit {
     ModalButton(ModalButton),
     ModalPanel,
     Fullscreen,
+    DownloadInput,
+    DownloadSearch,
     DownloadRow(usize),
     DownloadCheck(usize),
     FormatRow(usize),
@@ -427,10 +418,12 @@ impl Hit {
             Hit::Tab(1) => "全部歌曲 · 1",
             Hit::Tab(2) => "收藏 · 2",
             Hit::Tab(3) => "最近播放 · 3",
-            Hit::Tab(4) => "文件夹 · 4",
-            Hit::Tab(5) => "浏览曲库 · Ctrl+A",
+            Hit::Tab(4) => "浏览曲库 · Ctrl+A",
+            Hit::Tab(5) => "B 站下载 · d",
             Hit::Tab(_) => "视图",
             Hit::Row(_) => "单击选中 · 再点一次播放",
+            Hit::FolderRow(_) => "双击进入文件夹 · 空格播放整个文件夹",
+            Hit::FolderPlay(_) => "直接播放这个文件夹",
             Hit::PlayPause => "播放 / 暂停 · 空格",
             Hit::Prev => "上一首 · p",
             Hit::Next => "下一首 · n",
@@ -463,9 +456,9 @@ impl Hit {
             Hit::QueueRow(_) => "单击选中 · 再点一次播放",
             Hit::HomeRecent(_) => "播放这首最近曲目",
             Hit::HomeFavorite(_) => "播放这首收藏",
-            Hit::HomePlaylist(_) => "打开歌单",
+            Hit::HomeFolder(_) => "进入这个文件夹",
             Hit::HomeStats => "收听统计 · v",
-            Hit::HomePlaylists => "自建歌单 · Ctrl+P",
+            Hit::HomeFolders => "打开全部页的文件夹",
             Hit::SettingRow(_) => "单击选中 · 双击调整",
             Hit::SettingLeft(_) | Hit::SettingRight(_) => "点击调整",
             Hit::ModalRow(_) => "单击选中 · 双击确认",
@@ -476,7 +469,9 @@ impl Hit {
             Hit::ModalButton(button) => button.label(),
             Hit::ModalPanel => "窗口",
             Hit::Fullscreen => "全屏播放 · Ctrl+F",
-            Hit::DownloadRow(_) => "单击选中 · 双击下载",
+            Hit::DownloadInput => "点击编辑搜索词 · Enter 搜索",
+            Hit::DownloadSearch => "开始搜索",
+            Hit::DownloadRow(_) => "单击选中 · 双击选格式下载",
             Hit::DownloadCheck(_) => "勾选这首",
             Hit::FormatRow(_) => "单击选中 · 双击下载",
             Hit::TrackMenuRow(_) => "单击执行",
@@ -644,7 +639,12 @@ pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEve
             }
             match ui.hit_at(mouse.column, mouse.row) {
                 Some(Hit::Row(index)) => {
-                    app.selected = index;
+                    app.selected = index
+                        + if app.view == "all" {
+                            app.folder_entries.len()
+                        } else {
+                            0
+                        };
                     app.open_track_menu();
                     ui.hover = None;
                 }
@@ -670,6 +670,7 @@ pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEve
                         | Hit::SettingRow(_)
                         | Hit::ModalRow(_)
                         | Hit::EqualizerRow(_)
+                        | Hit::FolderRow(_)
                         | Hit::DownloadRow(_)
                         | Hit::FormatRow(_)
                 )
@@ -698,20 +699,53 @@ pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEve
                     1 => app.set_view("all"),
                     2 => app.set_view("fav"),
                     3 => app.set_view("recent"),
-                    4 => app.open_modal(Modal::Folders),
-                    _ => app.open_browse(),
+                    4 => app.open_browse(),
+                    _ => app.open_download(),
                 },
                 Hit::Row(index) => {
-                    app.selected = index;
+                    let offset = if app.view == "all" {
+                        app.folder_entries.len()
+                    } else {
+                        0
+                    };
+                    app.selected = index + offset;
                     if ui.double_click(hit) {
                         app.play_selected();
                     }
                 }
+                Hit::FolderRow(index) => {
+                    app.selected = index;
+                    if ui.double_click(hit) {
+                        app.enter_folder(index);
+                    }
+                }
+                Hit::FolderPlay(index) => app.play_folder(index),
                 Hit::HomeRecent(index) => app.play_home_recent(index),
                 Hit::HomeFavorite(index) => app.play_home_favorite(index),
-                Hit::HomePlaylist(index) => app.open_home_playlist(index),
+                Hit::HomeFolder(index) => app.open_home_folder(index),
                 Hit::HomeStats => app.open_modal(Modal::Stats),
-                Hit::HomePlaylists => app.open_modal(Modal::Playlists),
+                Hit::HomeFolders => app.set_view("all"),
+                Hit::DownloadInput => app.dl_editing = true,
+                Hit::DownloadSearch => {
+                    app.dl_editing = false;
+                    app.start_download_search();
+                }
+                Hit::DownloadRow(index) => {
+                    app.dl_selected = index.min(app.dl_candidates.len().saturating_sub(1));
+                    if ui.double_click(hit) {
+                        app.download_selected();
+                    }
+                }
+                Hit::DownloadCheck(index) => {
+                    app.dl_selected = index.min(app.dl_candidates.len().saturating_sub(1));
+                    app.toggle_download_check();
+                }
+                Hit::FormatRow(index) => {
+                    app.dl_format_selected = index.min(app.dl_formats.len().saturating_sub(1));
+                    if ui.double_click(hit) {
+                        app.confirm_format_download();
+                    }
+                }
                 Hit::Scrollbar => {
                     ui.dragging_scrollbar = true;
                     jump_scrollbar(app, ui, mouse.row);
@@ -804,17 +838,6 @@ pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEve
                         app.queue_selected =
                             (app.queue_selected + 1).min(app.session.len().saturating_sub(1));
                     }
-                    crate::app::Modal::Playlists => app.playlist_move(1),
-                    crate::app::Modal::PlaylistTracks => {
-                        let count = app
-                            .playlists
-                            .get(app.playlist_selected)
-                            .map(|list| list.songs.len())
-                            .unwrap_or(0);
-                        app.playlist_song_selected =
-                            (app.playlist_song_selected + 1).min(count.saturating_sub(1));
-                    }
-                    crate::app::Modal::Folders => app.folder_move(1),
                     crate::app::Modal::Directory => app.dir_move(1),
                     crate::app::Modal::Equalizer => {
                         app.eq_selected = (app.eq_selected + 1).min(crate::app::EQ_BANDS.len());
@@ -826,10 +849,15 @@ pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEve
                             (app.keybind_selected + 1).min(crate::keymap::ACTIONS.len() - 1);
                     }
                     crate::app::Modal::Browse => app.browse_move(1),
-                    crate::app::Modal::DownloadList => app.download_move(1),
-                    crate::app::Modal::DownloadFormats => app.format_move(1),
                     crate::app::Modal::TrackMenu => app.track_menu_move(1),
                     _ => app.modal_scroll += 3,
+                }
+            } else if app.view == "download" {
+                app.dl_editing = false;
+                if app.dl_formatting || !app.dl_formats.is_empty() {
+                    app.format_move(1);
+                } else {
+                    app.download_move(1);
                 }
             } else {
                 app.move_selection(3);
@@ -852,11 +880,6 @@ pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEve
                     crate::app::Modal::Queue => {
                         app.queue_selected = app.queue_selected.saturating_sub(1);
                     }
-                    crate::app::Modal::Playlists => app.playlist_move(-1),
-                    crate::app::Modal::PlaylistTracks => {
-                        app.playlist_song_selected = app.playlist_song_selected.saturating_sub(1);
-                    }
-                    crate::app::Modal::Folders => app.folder_move(-1),
                     crate::app::Modal::Directory => app.dir_move(-1),
                     crate::app::Modal::Equalizer => {
                         app.eq_selected = app.eq_selected.saturating_sub(1);
@@ -869,10 +892,15 @@ pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEve
                         app.keybind_selected = app.keybind_selected.saturating_sub(1);
                     }
                     crate::app::Modal::Browse => app.browse_move(-1),
-                    crate::app::Modal::DownloadList => app.download_move(-1),
-                    crate::app::Modal::DownloadFormats => app.format_move(-1),
                     crate::app::Modal::TrackMenu => app.track_menu_move(-1),
                     _ => app.modal_scroll = app.modal_scroll.saturating_sub(3),
+                }
+            } else if app.view == "download" {
+                app.dl_editing = false;
+                if app.dl_formatting || !app.dl_formats.is_empty() {
+                    app.format_move(-1);
+                } else {
+                    app.download_move(-1);
                 }
             } else {
                 app.move_selection(-3);
@@ -931,22 +959,6 @@ fn handle_modal_click(app: &mut crate::app::App, ui: &mut UiState, hit: Hit) {
             app.eq_selected = index.min(crate::app::EQ_BANDS.len());
             app.adjust_eq(index, 1.0);
         }
-        Hit::DownloadRow(index) => {
-            app.dl_selected = index.min(app.dl_candidates.len().saturating_sub(1));
-            if ui.double_click(hit) {
-                app.download_selected();
-            }
-        }
-        Hit::DownloadCheck(index) => {
-            app.dl_selected = index.min(app.dl_candidates.len().saturating_sub(1));
-            app.toggle_download_check();
-        }
-        Hit::FormatRow(index) => {
-            app.dl_format_selected = index.min(app.dl_formats.len().saturating_sub(1));
-            if ui.double_click(hit) {
-                app.confirm_format_download();
-            }
-        }
         Hit::TrackMenuRow(index) => app.run_track_menu(index),
         Hit::ModalButton(button) => handle_modal_button(app, button),
         _ => app.close_modal(),
@@ -955,22 +967,8 @@ fn handle_modal_click(app: &mut crate::app::App, ui: &mut UiState, hit: Hit) {
 
 fn select_modal_row(app: &mut crate::app::App, index: usize) {
     match app.modal {
-        Some(Modal::Folders) => {
-            app.folder_selected = index.min(app.folder_list().len().saturating_sub(1));
-        }
         Some(Modal::Directory) => {
             app.dir_selected = index.min(app.cfg.music_dirs.len().saturating_sub(1));
-        }
-        Some(Modal::Playlists) => {
-            app.playlist_selected = index.min(app.playlists.len().saturating_sub(1));
-        }
-        Some(Modal::PlaylistTracks) => {
-            let count = app
-                .playlists
-                .get(app.playlist_selected)
-                .map(|list| list.songs.len())
-                .unwrap_or(0);
-            app.playlist_song_selected = index.min(count.saturating_sub(1));
         }
         Some(Modal::AudioDevice) => {
             app.device_selected = index.min(app.devices.len().saturating_sub(1));
@@ -987,10 +985,7 @@ fn select_modal_row(app: &mut crate::app::App, index: usize) {
 
 fn activate_modal_row(app: &mut crate::app::App) {
     match app.modal {
-        Some(Modal::Folders) => app.select_folder(),
         Some(Modal::Directory) => app.rescan(),
-        Some(Modal::Playlists) => app.open_playlist_tracks(),
-        Some(Modal::PlaylistTracks) => app.play_playlist(app.playlist_song_selected),
         Some(Modal::AudioDevice) => app.apply_device(),
         Some(Modal::Keybindings) => app.begin_capture_binding(),
         Some(Modal::Equalizer) => app.activate_eq_row(),
@@ -1015,15 +1010,6 @@ fn handle_modal_button(app: &mut crate::app::App, button: ModalButton) {
             }
         }
         ModalButton::Cancel => app.cancel_modal(),
-        ModalButton::New => app.begin_playlist_create(),
-        ModalButton::Rename => app.begin_playlist_rename(),
-        ModalButton::Delete => app.delete_playlist(),
-        ModalButton::Add => app.add_to_playlist(),
-        ModalButton::Play => {
-            if modal == Modal::PlaylistTracks {
-                app.play_playlist(app.playlist_song_selected);
-            }
-        }
         ModalButton::Reset => match modal {
             Modal::Equalizer => app.reset_eq(),
             Modal::Keybindings => {
@@ -1059,26 +1045,12 @@ fn handle_modal_button(app: &mut crate::app::App, button: ModalButton) {
                 app.queue_move(1);
             }
         }
-        ModalButton::Remove => match modal {
-            Modal::Queue => app.queue_remove(),
-            Modal::PlaylistTracks => app.remove_playlist_song(),
-            _ => {}
-        },
+        ModalButton::Remove => {
+            if modal == Modal::Queue {
+                app.queue_remove();
+            }
+        }
         ModalButton::Open => activate_modal_row(app),
-        ModalButton::Download => {
-            if modal == Modal::DownloadFormats {
-                app.confirm_format_download();
-            } else {
-                app.download_selected();
-            }
-        }
-        ModalButton::Back => {
-            if modal == Modal::DownloadFormats {
-                app.back_from_formats();
-            } else {
-                app.open_modal(Modal::Download);
-            }
-        }
     }
 }
 
@@ -1089,7 +1061,7 @@ fn jump_scrollbar(app: &mut crate::app::App, ui: &UiState, row: u16) {
     if rect.height == 0 {
         return;
     }
-    let total = app.visible.len();
+    let total = app.row_count();
     let rows = rect.height;
     let max_offset = total.saturating_sub(rows);
     let fraction =

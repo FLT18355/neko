@@ -350,6 +350,83 @@ pub fn folders(tracks: &[Track], roots: &[PathBuf]) -> Vec<(String, usize)> {
     map.into_iter().collect()
 }
 
+/// 文件夹行：path 是相对音乐根目录的路径，label 是显示名。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Folder {
+    pub path: String,
+    pub label: String,
+    pub count: usize,
+    pub duration: f64,
+    pub parent: bool,
+}
+
+pub fn parent_folder(path: &str) -> String {
+    path.rsplit_once('/')
+        .map(|(parent, _)| parent.to_string())
+        .unwrap_or_default()
+}
+
+/// 当前目录是否包含这个相对目录（递归包含子目录）喵~
+pub fn within_folder(rel: &str, folder: &str) -> bool {
+    folder.is_empty() || rel == folder || rel.starts_with(&format!("{folder}/"))
+}
+
+/// 列出当前目录的直接子文件夹，带递归歌曲数和时长；不在根目录时首位是「返回上级」。
+pub fn subfolders(tracks: &[Track], roots: &[PathBuf], current: &str) -> Vec<Folder> {
+    let mut map: BTreeMap<String, (usize, f64)> = BTreeMap::new();
+    for track in tracks {
+        let rel = relative_folder(&track.path, roots);
+        if !within_folder(&rel, current) || rel == current {
+            continue;
+        }
+        let rest = if current.is_empty() {
+            rel.as_str()
+        } else {
+            rel.strip_prefix(&format!("{current}/")).unwrap_or("")
+        };
+        let Some(child) = rest.split('/').next().filter(|name| !name.is_empty()) else {
+            continue;
+        };
+        let path = if current.is_empty() {
+            child.to_string()
+        } else {
+            format!("{current}/{child}")
+        };
+        let entry = map.entry(path).or_insert((0, 0.0));
+        entry.0 += 1;
+        entry.1 += track.meta.duration;
+    }
+
+    let mut out = Vec::new();
+    if !current.is_empty() {
+        let path = parent_folder(current);
+        let (count, duration) = tracks
+            .iter()
+            .filter(|track| within_folder(&relative_folder(&track.path, roots), &path))
+            .fold((0, 0.0), |(count, duration), track| {
+                (count + 1, duration + track.meta.duration)
+            });
+        out.push(Folder {
+            path,
+            label: "返回上级".into(),
+            count,
+            duration,
+            parent: true,
+        });
+    }
+    out.extend(map.into_iter().map(|(path, (count, duration))| {
+        let label = path.rsplit('/').next().unwrap_or(&path).to_string();
+        Folder {
+            path,
+            label,
+            count,
+            duration,
+            parent: false,
+        }
+    }));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

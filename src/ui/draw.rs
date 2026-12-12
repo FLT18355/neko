@@ -44,6 +44,25 @@ pub fn render(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec
         return;
     }
 
+    if app.view == "download" {
+        views::draw_download_page(
+            canvas,
+            app,
+            1,
+            body_y,
+            width.saturating_sub(2),
+            body_height,
+            hover,
+            hits,
+        );
+        draw_rainbow_line(canvas, separator_y);
+        draw_footer(canvas, app, footer_y, width, height, hover, hits);
+        if let Some(modal) = app.drawn_modal() {
+            views::draw_modal(canvas, app, modal, hover, hits);
+        }
+        return;
+    }
+
     let left_x = 1;
     let left_max = width.saturating_sub(38).max(32);
     let left_width = ((width * 56) / 100).clamp(32, left_max);
@@ -65,11 +84,22 @@ pub fn render(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec
         panel_height,
         Style::new(txt(), mantle()),
     );
+    let subfolder_count = app
+        .folder_entries
+        .iter()
+        .filter(|folder| !folder.parent)
+        .count();
+    let folder_badge = if subfolder_count == 0 {
+        String::new()
+    } else {
+        format!(" · {subfolder_count} 个文件夹")
+    };
     let library_title = format!(
-        "{} {} · {} 首{}",
+        "{} {} · {} 首{}{}",
         LIST,
         app.view_label(),
         app.visible.len(),
+        folder_badge,
         if app.filter.is_empty() {
             String::new()
         } else {
@@ -162,12 +192,12 @@ fn draw_header(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Ve
         ("全部", app.view == "all"),
         ("收藏", app.view == "fav"),
         ("最近", app.view == "recent"),
-        ("文件夹", app.view == "folder"),
         (
             "浏览",
             matches!(app.view.as_str(), "album" | "artist" | "genre")
                 || app.modal == Some(Modal::Browse),
         ),
+        ("下载", app.view == "download"),
     ];
     for (index, (label, active)) in tabs.into_iter().enumerate() {
         let hovered = hover == Some(Hit::Tab(index));
@@ -241,7 +271,8 @@ fn draw_library(
     hover: Option<Hit>,
     hits: &mut Vec<(Hit, Rect)>,
 ) {
-    let total = app.visible.len();
+    let folders = app.folder_entries.len();
+    let total = folders + app.visible.len();
     if height == 0 || width == 0 {
         return;
     }
@@ -276,10 +307,103 @@ fn draw_library(
         .min(total.saturating_sub(rows));
     let current = app.current_path();
     for (row, index) in (offset..total.min(offset + rows)).enumerate() {
-        let track = &app.tracks[app.visible[index]];
         let y = top + row;
         let selected = index == app.selected;
-        let hovered = hover == Some(Hit::Row(index));
+
+        if index < folders {
+            let folder = &app.folder_entries[index];
+            let hovered = hover == Some(Hit::FolderRow(index));
+            let play_hover = hover == Some(Hit::FolderPlay(index));
+            let background = if app.transparent {
+                mantle()
+            } else if selected {
+                surface0()
+            } else if hovered {
+                mix(mantle(), surface0(), 0.5)
+            } else if index % 2 == 0 {
+                mix(mantle(), surface0(), 0.22)
+            } else {
+                mantle()
+            };
+            canvas.fill(x, y, width, 1, Style::new(txt(), background));
+            hits.push((
+                Hit::FolderRow(index),
+                Rect::new(x, y, width.saturating_sub(4), 1),
+            ));
+            canvas.put(
+                x,
+                y,
+                if selected {
+                    "▌"
+                } else if hovered {
+                    "▏"
+                } else {
+                    " "
+                },
+                Style::new(if selected { pink() } else { mauve() }, background),
+            );
+            let icon = if folder.parent { "↑" } else { FOLDER };
+            canvas.put(
+                x + 1,
+                y,
+                icon,
+                Style::new(
+                    if selected || hovered { pink() } else { peach() },
+                    background,
+                )
+                .bold(),
+            );
+            let count = format!(
+                "{} 首 · {}",
+                folder.count,
+                library::duration_text(folder.duration)
+            );
+            let count_w = text_width(&count);
+            let label_w = width.saturating_sub(5 + count_w + 8);
+            canvas.put(
+                x + 3,
+                y,
+                &truncate(&folder.label, label_w),
+                Style::new(
+                    if selected || hovered {
+                        selected_fg()
+                    } else {
+                        sub1()
+                    },
+                    background,
+                )
+                .bold(),
+            );
+            if count_w + 10 < width {
+                canvas.put(
+                    x + width - count_w - 6,
+                    y,
+                    &count,
+                    Style::new(surface2(), background),
+                );
+            }
+            let play_x = x + width.saturating_sub(3);
+            canvas.put(
+                play_x,
+                y,
+                PLAY,
+                Style::new(
+                    if play_hover {
+                        pink()
+                    } else {
+                        accent(index + 2)
+                    },
+                    background,
+                )
+                .bold(),
+            );
+            hits.push((Hit::FolderPlay(index), Rect::new(play_x, y, 3, 1)));
+            continue;
+        }
+
+        let track_index = index - folders;
+        let track = &app.tracks[app.visible[track_index]];
+        let hovered = hover == Some(Hit::Row(track_index));
         let playing = current.as_ref() == Some(&track.path);
         let background = if app.transparent {
             mantle()
@@ -293,7 +417,7 @@ fn draw_library(
             mantle()
         };
         canvas.fill(x, y, width, 1, Style::new(txt(), background));
-        hits.push((Hit::Row(index), Rect::new(x, y, width, 1)));
+        hits.push((Hit::Row(track_index), Rect::new(x, y, width, 1)));
         // 透明模式没有行底色，悬停改用左侧标记和加粗标题提示
         canvas.put(
             x,
@@ -320,11 +444,11 @@ fn draw_library(
         let index_style = if playing {
             Style::new(pink(), background).bold()
         } else if selected {
-            Style::new(accent(index), background).bold()
+            Style::new(accent(track_index), background).bold()
         } else {
             Style::new(overlay0(), background)
         };
-        canvas.put(x + 3, y, &format!("{:>3}", index + 1), index_style);
+        canvas.put(x + 3, y, &format!("{:>3}", track_index + 1), index_style);
         if app.cfg.is_favorite(&track.path) {
             canvas.put(x + 7, y, HEART, Style::new(maroon(), background));
         }
@@ -396,7 +520,7 @@ fn draw_library(
                     x + width - play_width - folder_width - badge_width - 3,
                     y,
                     &text,
-                    Style::new(mix(overlay0(), accent(index + 2), 0.55), background),
+                    Style::new(mix(overlay0(), accent(track_index + 2), 0.55), background),
                 );
             }
         }

@@ -11,6 +11,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         handle_modal(app, key);
         return;
     }
+    if app.view == "download" {
+        handle_download_page(app, key);
+        return;
+    }
     if app.lyrics_full && key.code == KeyCode::Esc {
         app.lyrics_full = false;
         app.notify("退出全屏歌词");
@@ -80,38 +84,6 @@ fn handle_modal(app: &mut App, key: KeyEvent) {
         }
         return;
     }
-    if modal == Modal::DownloadList {
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => app.close_modal(),
-            KeyCode::Up | KeyCode::Char('k') => app.download_move(-1),
-            KeyCode::Down | KeyCode::Char('j') => app.download_move(1),
-            KeyCode::Home => app.dl_selected = 0,
-            KeyCode::End => {
-                app.dl_selected = app.dl_candidates.len().saturating_sub(1);
-            }
-            KeyCode::Char(' ') => app.toggle_download_check(),
-            KeyCode::Char('a') => app.toggle_all_download_checks(),
-            KeyCode::Enter => app.download_selected(),
-            KeyCode::Char('s') | KeyCode::Char('/') => app.open_modal(Modal::Download),
-            _ => {}
-        }
-        return;
-    }
-    if modal == Modal::DownloadFormats {
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('s') => app.back_from_formats(),
-            KeyCode::Char('q') => app.close_modal(),
-            KeyCode::Up | KeyCode::Char('k') => app.format_move(-1),
-            KeyCode::Down | KeyCode::Char('j') => app.format_move(1),
-            KeyCode::Home => app.dl_format_selected = 0,
-            KeyCode::End => {
-                app.dl_format_selected = app.dl_formats.len().saturating_sub(1);
-            }
-            KeyCode::Enter => app.confirm_format_download(),
-            _ => {}
-        }
-        return;
-    }
     if modal == Modal::DeleteTrack {
         match key.code {
             KeyCode::Enter | KeyCode::Char('y') => app.confirm_delete_track(),
@@ -128,10 +100,8 @@ fn handle_modal(app: &mut App, key: KeyEvent) {
         Modal::Search
             | Modal::DirAdd
             | Modal::Seek
-            | Modal::PlaylistName
             | Modal::AddMusic
             | Modal::RenameTrack
-            | Modal::Download
             | Modal::CookiesPath
             | Modal::YtdlpPath
     );
@@ -176,45 +146,6 @@ fn handle_modal(app: &mut App, key: KeyEvent) {
     }
 
     match modal {
-        Modal::Playlists => match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => app.close_modal(),
-            KeyCode::Up | KeyCode::Char('k') => app.playlist_move(-1),
-            KeyCode::Down | KeyCode::Char('j') => app.playlist_move(1),
-            KeyCode::Enter => app.open_playlist_tracks(),
-            KeyCode::Char('n') => app.begin_playlist_create(),
-            KeyCode::Char('r') => app.begin_playlist_rename(),
-            KeyCode::Char('x') => app.delete_playlist(),
-            KeyCode::Char('a') => app.add_to_playlist(),
-            _ => {}
-        },
-        Modal::PlaylistTracks => match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => {
-                app.open_modal(Modal::Playlists);
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                app.playlist_song_selected = app.playlist_song_selected.saturating_sub(1);
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                let count = app
-                    .playlists
-                    .get(app.playlist_selected)
-                    .map(|list| list.songs.len())
-                    .unwrap_or(0);
-                app.playlist_song_selected =
-                    (app.playlist_song_selected + 1).min(count.saturating_sub(1));
-            }
-            KeyCode::Enter => app.play_playlist(app.playlist_song_selected),
-            KeyCode::Char('a') => app.add_to_playlist(),
-            KeyCode::Char('d') => app.remove_playlist_song(),
-            _ => {}
-        },
-        Modal::Folders => match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => app.close_modal(),
-            KeyCode::Up | KeyCode::Char('k') => app.folder_move(-1),
-            KeyCode::Down | KeyCode::Char('j') => app.folder_move(1),
-            KeyCode::Enter => app.select_folder(),
-            _ => {}
-        },
         Modal::Equalizer => match key.code {
             KeyCode::Esc | KeyCode::Char('q') => app.close_modal(),
             KeyCode::Up | KeyCode::Char('k') => {
@@ -311,6 +242,101 @@ fn handle_modal(app: &mut App, key: KeyEvent) {
             KeyCode::PageUp => app.modal_scroll = app.modal_scroll.saturating_sub(10),
             _ => {}
         },
+    }
+}
+
+/// 下载页的键盘：编辑时输入文字，收起焦点后方向键翻候选喵~
+fn handle_download_page(app: &mut App, key: KeyEvent) {
+    let show_formats = app.dl_formatting || !app.dl_formats.is_empty();
+    if app.dl_editing {
+        match key.code {
+            KeyCode::Esc => app.dl_editing = false,
+            KeyCode::Enter => {
+                if app.input.trim().is_empty() {
+                    app.notify("输入关键词、BV 号或链接喵");
+                } else {
+                    app.dl_editing = false;
+                    app.start_download_search();
+                }
+            }
+            KeyCode::Left => app.input_left(),
+            KeyCode::Right => app.input_right(),
+            KeyCode::Home => app.input_home(),
+            KeyCode::End => app.input_end(),
+            KeyCode::Backspace => app.input_backspace(),
+            KeyCode::Delete => app.input_delete(),
+            KeyCode::Up => {
+                app.dl_editing = false;
+                if show_formats {
+                    app.format_move(-1);
+                } else {
+                    app.download_move(-1);
+                }
+            }
+            KeyCode::Down => {
+                app.dl_editing = false;
+                if show_formats {
+                    app.format_move(1);
+                } else {
+                    app.download_move(1);
+                }
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                app.input_clear();
+            }
+            KeyCode::Char(ch)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                app.input_insert(ch);
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    if show_formats {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('s') => app.back_from_formats(),
+            KeyCode::Up | KeyCode::Char('k') => app.format_move(-1),
+            KeyCode::Down | KeyCode::Char('j') => app.format_move(1),
+            KeyCode::Home => app.dl_format_selected = 0,
+            KeyCode::End => {
+                app.dl_format_selected = app.dl_formats.len().saturating_sub(1);
+            }
+            KeyCode::Enter => app.confirm_format_download(),
+            KeyCode::Char('i') | KeyCode::Char('/') => app.dl_editing = true,
+            KeyCode::Char('q') => app.quit = true,
+            _ => {}
+        }
+        return;
+    }
+
+    match key.code {
+        KeyCode::Esc => app.leave_download(),
+        KeyCode::Up | KeyCode::Char('k') => app.download_move(-1),
+        KeyCode::Down | KeyCode::Char('j') => app.download_move(1),
+        KeyCode::Home => app.dl_selected = 0,
+        KeyCode::End => {
+            app.dl_selected = app.dl_candidates.len().saturating_sub(1);
+        }
+        KeyCode::Char(' ') => {
+            if !app.dl_candidates.is_empty() {
+                app.toggle_download_check();
+            }
+        }
+        KeyCode::Char('a') => app.toggle_all_download_checks(),
+        KeyCode::Enter => {
+            if app.dl_candidates.is_empty() {
+                app.dl_editing = true;
+            } else {
+                app.download_selected();
+            }
+        }
+        KeyCode::Char('i') | KeyCode::Char('/') | KeyCode::Char('d') => app.dl_editing = true,
+        KeyCode::Char('q') => app.quit = true,
+        KeyCode::Tab => app.cycle_view(),
+        _ => {}
     }
 }
 
