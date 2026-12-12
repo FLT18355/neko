@@ -136,6 +136,8 @@ pub struct App {
     pub(crate) capture_key: bool,
     pub(crate) bindings: HashMap<String, Action>,
     pub(crate) viz: [f32; crate::viz::BANDS],
+    /// 频谱峰值，慢慢落下，像 cava 的小帽子喵~
+    pub(crate) viz_peak: [f32; crate::viz::BANDS],
     pub(crate) refreshed_at: Instant,
     pub(crate) dl_rx: Option<std::sync::mpsc::Receiver<crate::download::Event>>,
     pub(crate) dl_candidates: Vec<crate::download::Candidate>,
@@ -304,6 +306,7 @@ impl App {
             lrc_offset: 0.0,
             lyrics_full: false,
             viz: [0.0; crate::viz::BANDS],
+            viz_peak: [0.0; crate::viz::BANDS],
             refreshed_at: Instant::now(),
             dl_rx: None,
             dl_candidates: Vec::new(),
@@ -549,6 +552,14 @@ impl App {
         let playing =
             !self.mpv.state.pause && !self.mpv.state.idle && self.mpv.state.path.is_some();
         crate::viz::step(&mut self.viz, playing, self.cache.total_seconds);
+        for (peak, level) in self.viz_peak.iter_mut().zip(self.viz) {
+            if level >= *peak {
+                *peak = level;
+            } else {
+                // 峰值比柱顶高一点时慢慢掉下来，尾巴会很好看
+                *peak = (*peak - 0.012).max(level);
+            }
+        }
         if let Some(path) = self.mpv.state.path.clone()
             && !self.mpv.state.pause
             && !self.mpv.state.idle

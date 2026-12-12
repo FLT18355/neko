@@ -214,6 +214,7 @@ impl Canvas {
     }
 
     /// 只重写变化的行：设置页这类静态弹窗不再每帧整屏重画，闪屏随之消失。
+    /// 行内再按变化区间拆分，弹窗里只有跳动的一小格会更新，整行不再闪喵~
     fn render(&self, previous: &[Cell], previous_width: usize, force: bool) -> String {
         let emit_style = |output: &mut String, style: Style| {
             output.push_str(&format!(
@@ -242,33 +243,89 @@ impl Canvas {
             if !redraw && previous[start..end] == self.cells[start..end] {
                 continue;
             }
-            output.push_str(&format!("\x1b[{};1H\x1b[0m", row + 1));
-            let mut style = Style::new(txt(), base());
-            let mut active = false;
-            for column in 0..self.width {
-                let cell = self.cells[row * self.width + column];
-                if cell.continuation {
+
+            // 找出这一行里真正变化的列；变化很少时只补那几段，避免整行重画。
+            let mut spans: Vec<(usize, usize)> = Vec::new();
+            let mut column = 0usize;
+            while column < self.width {
+                if !redraw && previous[start + column] == self.cells[start + column] {
+                    column += 1;
                     continue;
                 }
-                if cell.style != style {
-                    style = cell.style;
-                    output.push_str("\x1b[0m");
-                    if style.bold {
-                        output.push_str("\x1b[1m");
-                    }
-                    emit_style(&mut output, style);
-                    active = true;
+                let mut span_start = column;
+                // 变化落在宽字符的右半格时，把左半格一起带上。
+                while span_start > 0 && self.cells[start + span_start].continuation {
+                    span_start -= 1;
                 }
-                if !active {
-                    emit_style(&mut output, style);
-                    active = true;
+                let mut span_end = column + 1;
+                // 宽字符右半格跟着一起更新，否则只改半格会把字符拆坏。
+                while span_end < self.width && self.cells[start + span_end].continuation {
+                    span_end += 1;
                 }
-                output.push(cell.ch);
+                if let Some(last) = spans.last_mut()
+                    && span_start <= last.1 + 2
+                {
+                    last.1 = last.1.max(span_end);
+                } else {
+                    spans.push((span_start, span_end));
+                }
+                column = span_end;
             }
-            output.push_str("\x1b[0m\x1b[K");
+            if spans.is_empty() {
+                continue;
+            }
+            // 变化太多就直接整行重写，少发几段转义序列更快。
+            let changed: usize = spans.iter().map(|(a, b)| b - a).sum();
+            let full_row = redraw || changed * 3 >= self.width * 2;
+            if full_row {
+                output.push_str(&format!("\x1b[{};1H\x1b[0m", row + 1));
+                self.push_row(&mut output, row, 0, self.width, &emit_style);
+                // 整行已经写满，不再发 EL；部分终端写到最后一列会立刻换行，
+                // 这时 EL 会把下一行清掉，看起来就是「那一行消失了」喵。
+                output.push_str("\x1b[0m");
+                continue;
+            }
+            for (span_start, span_end) in spans {
+                output.push_str(&format!("\x1b[{};{}H", row + 1, span_start + 1));
+                self.push_row(&mut output, row, span_start, span_end, &emit_style);
+                output.push_str("\x1b[0m");
+            }
         }
         output.push_str("\x1b[?2026l");
         output
+    }
+
+    /// 把一行中的一段格子写进输出，跳过宽字符的占位格。
+    fn push_row(
+        &self,
+        output: &mut String,
+        row: usize,
+        from: usize,
+        to: usize,
+        emit_style: &impl Fn(&mut String, Style),
+    ) {
+        let mut style = Style::new(txt(), base());
+        let mut active = false;
+        for column in from..to {
+            let cell = self.cells[row * self.width + column];
+            if cell.continuation {
+                continue;
+            }
+            if cell.style != style {
+                style = cell.style;
+                output.push_str("\x1b[0m");
+                if style.bold {
+                    output.push_str("\x1b[1m");
+                }
+                emit_style(output, style);
+                active = true;
+            }
+            if !active {
+                emit_style(output, style);
+                active = true;
+            }
+            output.push(cell.ch);
+        }
     }
 }
 
@@ -620,20 +677,18 @@ pub fn handle_key(app: &mut crate::app::App, ui: &mut UiState, key: crossterm::e
     let modal = app.modal;
     let lyrics_full = app.lyrics_full;
     ui.last_click = None;
-    ui.force_full = true;
     input::handle_key(app, key);
     if app.modal != modal || app.lyrics_full != lyrics_full {
         ui.hover = None;
+        // 弹窗开合时才整帧重画；普通按键交给差异渲染，不会闪喵~
+        ui.force_full = true;
     }
 }
 pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEvent) {
     match mouse.kind {
         MouseEventKind::Moved => {
-            let hit = ui.hit_at(mouse.column, mouse.row);
-            if hit != ui.hover {
-                ui.force_full = true;
-            }
-            ui.hover = hit;
+            // 悬停只影响一两行，差异渲染足够，不必整屏重画喵~
+            ui.hover = ui.hit_at(mouse.column, mouse.row);
         }
         MouseEventKind::Down(MouseButton::Right) => {
             ui.force_full = true;
