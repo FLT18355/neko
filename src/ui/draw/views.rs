@@ -497,9 +497,15 @@ fn draw_help(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<
 }
 
 fn draw_queue(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<(Hit, Rect)>) {
-    let width = 72;
-    let height = canvas.height().saturating_sub(4).clamp(8, 24);
-    let (x, y, width, height) = frame(canvas, width, height, "播放队列", hits);
+    let width = canvas.width().saturating_sub(8).clamp(40, 78);
+    let height = canvas.height().saturating_sub(4).clamp(8, 26);
+    let total: f64 = app.session.iter().map(|track| track.meta.duration).sum();
+    let title = format!(
+        "播放队列 · {} 首 · {}",
+        app.session.len(),
+        library::human_duration(total)
+    );
+    let (x, y, width, height) = frame(canvas, width, height, &title, hits);
     let rows = height.saturating_sub(4);
     if app.session.is_empty() {
         canvas.put(
@@ -516,41 +522,112 @@ fn draw_queue(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec
         let current = app.current_path();
         for (row, track) in app.session.iter().skip(offset).take(rows).enumerate() {
             let index = offset + row;
+            let row_y = y + 2 + row;
             let playing = current.as_ref() == Some(&track.path);
             let row_hover = hover == Some(Hit::QueueRow(index));
             let selected = index == app.queue_selected;
-            let style = if selected || row_hover {
-                Style::new(selected_fg(), surface0()).bold()
-            } else if playing {
-                Style::new(pink(), mantle()).bold()
-            } else {
-                Style::new(txt(), mantle())
-            };
             if selected || row_hover {
+                canvas.fill(x + 1, row_y, width - 2, 1, Style::new(txt(), surface0()));
+            } else if playing && !app.transparent {
+                // 正在播放的行铺一层很淡的粉色，扫一眼就能找到喵~
                 canvas.fill(
                     x + 1,
-                    y + 2 + row,
+                    row_y,
                     width - 2,
                     1,
-                    Style::new(txt(), surface0()),
+                    Style::new(txt(), mix(mantle(), pink(), 0.10)),
                 );
             }
-            let marker = if playing { NOTE } else { " " };
+            let background = if selected || row_hover {
+                surface0()
+            } else if playing && !app.transparent {
+                mix(mantle(), pink(), 0.10)
+            } else {
+                mantle()
+            };
+            // 左侧高亮条
             canvas.put(
-                x + 2,
-                y + 2 + row,
-                &format!(
-                    "{:>3}  {} {}",
-                    index + 1,
-                    marker,
-                    truncate(&track.title, width - 12)
-                ),
-                style,
+                x + 1,
+                row_y,
+                if playing {
+                    "▌"
+                } else if selected {
+                    "▏"
+                } else {
+                    " "
+                },
+                Style::new(if playing { pink() } else { mauve() }, background),
             );
-            hits.push((
-                Hit::QueueRow(index),
-                Rect::new(x + 1, y + 2 + row, width - 2, 1),
-            ));
+            let number_style = if playing {
+                Style::new(pink(), background).bold()
+            } else if selected {
+                Style::new(selected_fg(), background).bold()
+            } else {
+                Style::new(overlay0(), background)
+            };
+            canvas.put(x + 2, row_y, &format!("{:>3}", index + 1), number_style);
+            let meter = if playing && !app.mpv.state.pause {
+                const STEP: [&str; 4] = ["▁", "▃", "▅", "▇"];
+                STEP[(app.cache.total_seconds * 4.0) as usize % STEP.len()]
+            } else if playing {
+                NOTE
+            } else {
+                " "
+            };
+            canvas.put(x + 6, row_y, meter, Style::new(pink(), background).bold());
+
+            let time = library::duration_text(track.meta.duration);
+            let time_w = text_width(&time).max(5);
+            let artist_w = if width >= 56 { 16 } else { 0 };
+            let title_w = width.saturating_sub(10 + artist_w + time_w + 3);
+            let title_style = if playing {
+                Style::new(pink(), background).bold()
+            } else if selected || row_hover {
+                Style::new(selected_fg(), background).bold()
+            } else {
+                Style::new(txt(), background)
+            };
+            canvas.put(x + 8, row_y, &truncate(&track.title, title_w), title_style);
+            if artist_w > 0 {
+                let artist = &track.meta.artist;
+                if !artist.is_empty() && artist != "未知歌手" {
+                    canvas.put(
+                        x + 8 + title_w + 2,
+                        row_y,
+                        &truncate(artist, artist_w),
+                        Style::new(if playing { sub1() } else { overlay0() }, background),
+                    );
+                }
+            }
+            canvas.put(
+                x + width - time_w - 2,
+                row_y,
+                &time,
+                Style::new(if playing { pink() } else { surface2() }, background),
+            );
+            hits.push((Hit::QueueRow(index), Rect::new(x + 1, row_y, width - 2, 1)));
+        }
+        // 队列太长时在右侧画一条小滚动条喵~
+        if app.session.len() > rows {
+            let thumb = (rows * rows / app.session.len()).max(1);
+            let max_offset = app.session.len() - rows;
+            let thumb_top = offset * (rows - thumb) / max_offset.max(1);
+            for row in 0..rows {
+                let active = row >= thumb_top && row < thumb_top + thumb;
+                canvas.put(
+                    x + width - 2,
+                    y + 2 + row,
+                    if active { "▐" } else { "│" },
+                    Style::new(
+                        if active {
+                            rainbow(row as f64 / rows.max(1) as f64)
+                        } else {
+                            surface0()
+                        },
+                        mantle(),
+                    ),
+                );
+            }
         }
     }
     let limit = x + width - 2;
@@ -602,9 +679,63 @@ fn draw_queue(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec
     );
 }
 
+/// 把字节数变成好读的大小喵~
+fn human_size(bytes: u64) -> String {
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < 3 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    match unit {
+        0 => format!("{bytes} B"),
+        1 => format!("{value:.0} KB"),
+        _ => format!("{value:.1} MB"),
+    }
+}
+
+/// 根据路径生成一个稳定的色相种子，同一首歌的封面颜色不会乱跳喵~
+fn cover_seed(path: &std::path::Path) -> usize {
+    path.to_string_lossy().bytes().fold(0usize, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(byte as usize)
+    })
+}
+
+fn draw_cover_block(
+    canvas: &mut Canvas,
+    path: &std::path::Path,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    transparent: bool,
+) {
+    let seed = cover_seed(path);
+    let from = accent(seed);
+    let to = accent(seed + 2);
+    for row in 0..height {
+        for column in 0..width {
+            let ratio =
+                (column as f64 / width.max(1) as f64 + row as f64 / height.max(1) as f64) / 2.0;
+            let color = mix(from, to, ratio);
+            let background = if transparent { mantle() } else { color };
+            canvas.put(x + column, y + row, "█", Style::new(color, background));
+        }
+    }
+    if height >= 3 && width >= 5 {
+        let color = mix(from, to, 0.5);
+        canvas.put(
+            x + (width - 1) / 2,
+            y + height / 2,
+            NOTE,
+            Style::new(ink_on(color), color).bold(),
+        );
+    }
+}
+
 fn draw_info(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<(Hit, Rect)>) {
-    let width = 78;
-    let height = 16;
+    let width = canvas.width().saturating_sub(10).clamp(58, 96);
+    let height = canvas.height().saturating_sub(4).clamp(16, 26);
     let (x, y, width, height) = frame(canvas, width, height, "曲目详情", hits);
     let state = &app.mpv.state;
     let Some(path) = state.path.as_ref() else {
@@ -625,6 +756,7 @@ fn draw_info(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<
         );
         return;
     };
+    let track = app.tracks.iter().find(|track| &track.path == path);
     let title = state
         .metadata
         .get("title")
@@ -635,70 +767,273 @@ fn draw_info(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<
                 .map(|stem| stem.to_string_lossy().to_string())
         })
         .unwrap_or_else(|| "未知曲目".into());
-    let mut lines = vec![
-        format!("标题    {title}"),
-        format!("路径    {}", path.display()),
-    ];
-    for (key, label) in [
-        ("artist", "艺术家"),
-        ("album", "专辑"),
-        ("date", "年份"),
-        ("genre", "流派"),
-    ] {
-        if let Some(value) = state.metadata.get(key).filter(|value| !value.is_empty()) {
-            lines.push(format!("{label}    {value}"));
-        }
-    }
-    if let Some(bitrate) = state.bitrate {
-        lines.push(format!("码率    {:.0} kbps", bitrate / 1000.0));
-    }
-    let plays = app
-        .cache
-        .plays
-        .get(&path.to_string_lossy().to_string())
-        .copied()
-        .unwrap_or(0);
-    if plays > 0 {
-        lines.push(format!("播放    {plays} 次"));
-    }
+    let meta = track.map(|track| &track.meta);
+    let artist = state
+        .metadata
+        .get("artist")
+        .filter(|value| !value.is_empty())
+        .cloned()
+        .or_else(|| meta.map(|meta| meta.artist.clone()))
+        .unwrap_or_else(|| "未知歌手".into());
+    let album = state
+        .metadata
+        .get("album")
+        .filter(|value| !value.is_empty())
+        .cloned()
+        .or_else(|| meta.map(|meta| meta.album.clone()))
+        .unwrap_or_default();
+    let year = state
+        .metadata
+        .get("date")
+        .filter(|value| !value.is_empty())
+        .cloned()
+        .or_else(|| {
+            meta.map(|meta| meta.year.to_string())
+                .filter(|year| year != "0")
+        })
+        .unwrap_or_else(|| "—".into());
+    let genre = state
+        .metadata
+        .get("genre")
+        .filter(|value| !value.is_empty())
+        .cloned()
+        .or_else(|| meta.map(|meta| meta.genre.clone()))
+        .unwrap_or_else(|| "—".into());
+
+    // 左边一块渐变大封面喵~
+    let cover_w = (width * 30 / 100).clamp(16, 26);
+    let cover_h = height.saturating_sub(10).clamp(6, 10);
+    draw_cover_block(
+        canvas,
+        path,
+        x + 2,
+        y + 2,
+        cover_w,
+        cover_h,
+        app.transparent,
+    );
+
+    let plays = app.plays_of(path);
     let rating = app.rating_of(path);
-    lines.push(format!(
-        "评分    {}",
-        if rating == 0 {
-            "未评分 · 按 R".into()
+    let favorite = app.cfg.is_favorite(path);
+    let left_x = x + 2;
+    let left_w = cover_w;
+    let mut left_y = y + cover_h + 3;
+    let heart = if favorite {
+        "♥ 已收藏"
+    } else {
+        "♡ 未收藏"
+    };
+    canvas.put(
+        left_x,
+        left_y,
+        &truncate(heart, left_w),
+        Style::new(if favorite { maroon() } else { overlay0() }, mantle()).bold(),
+    );
+    left_y += 1;
+    let stars = format!(
+        "{}{} {rating}/5",
+        "★".repeat(rating as usize),
+        "☆".repeat((5 - rating) as usize)
+    );
+    canvas.put(
+        left_x,
+        left_y,
+        &truncate(&stars, left_w),
+        Style::new(if rating > 0 { yellow() } else { overlay0() }, mantle()),
+    );
+    left_y += 1;
+    canvas.put(
+        left_x,
+        left_y,
+        &truncate(&format!("播放 {plays} 次"), left_w),
+        Style::new(sub1(), mantle()),
+    );
+
+    // 右边：标题、歌手、专辑和进度条。
+    let rx = x + cover_w + 5;
+    let rw = (x + width - 2).saturating_sub(rx);
+    canvas.put(
+        rx,
+        y + 2,
+        &truncate(&title, rw),
+        Style::new(pink(), mantle()).bold(),
+    );
+    canvas.put(
+        rx,
+        y + 3,
+        &truncate(&artist, rw),
+        Style::new(txt(), mantle()).bold(),
+    );
+    let album_line = if album.is_empty() {
+        year.clone()
+    } else if year == "—" {
+        album.clone()
+    } else {
+        format!("{album} · {year}")
+    };
+    canvas.put(
+        rx,
+        y + 4,
+        &truncate(&album_line, rw),
+        Style::new(overlay0(), mantle()),
+    );
+
+    let position = state.time_pos.unwrap_or(0.0);
+    // mpv 还没加载完时退回标签里的时长，详情页不会显示 00:00 喵~
+    let duration = state
+        .duration
+        .or_else(|| meta.map(|meta| meta.duration))
+        .unwrap_or(0.0);
+    let ratio = if duration > 0.0 {
+        (position / duration).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let time_text = format!(
+        "{} / {}",
+        library::duration_text(position),
+        library::duration_text(duration)
+    );
+    let time_w = text_width(&time_text);
+    let bar_w = rw.saturating_sub(time_w + 2);
+    for column in 0..bar_w {
+        let filled = (column as f64 + 0.5) / bar_w.max(1) as f64 <= ratio;
+        canvas.put(
+            rx + column,
+            y + 6,
+            if filled { "━" } else { "─" },
+            Style::new(if filled { pink() } else { surface1() }, mantle()),
+        );
+    }
+    canvas.put(
+        rx + bar_w + 1,
+        y + 6,
+        &time_text,
+        Style::new(sub1(), mantle()),
+    );
+
+    for column in rx..x + width - 2 {
+        canvas.put(column, y + 7, "─", Style::new(surface0(), mantle()));
+    }
+
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_uppercase();
+    let size_bytes = std::fs::metadata(path).map(|info| info.len()).unwrap_or(0);
+    let bitrate = state
+        .bitrate
+        .filter(|rate| *rate > 0.0)
+        .map(|rate| rate / 1000.0)
+        .or_else(|| {
+            // 没有实时码率就用文件大小和时长估一个，显示出来更完整~
+            if size_bytes > 0 && duration > 0.0 {
+                Some(size_bytes as f64 * 8.0 / duration / 1000.0)
+            } else {
+                None
+            }
+        })
+        .map(|rate| format!("{:.0} kbps", rate))
+        .unwrap_or_else(|| "—".into());
+    let sample = state
+        .audio
+        .as_ref()
+        .map(|audio| format!("{:.1} kHz", audio.samplerate as f64 / 1000.0))
+        .unwrap_or_else(|| "—".into());
+    let channels = state
+        .audio
+        .as_ref()
+        .map(|audio| audio.channels.to_string())
+        .unwrap_or_else(|| "—".into());
+    let size = if size_bytes > 0 {
+        human_size(size_bytes)
+    } else {
+        "—".into()
+    };
+    let track_no = meta
+        .map(|meta| meta.track)
+        .filter(|number| *number > 0)
+        .map(|number| number.to_string())
+        .unwrap_or_else(|| "—".into());
+    let folder = {
+        let rel = app.relative_folder(path);
+        if rel.is_empty() {
+            "根目录".to_string()
         } else {
-            format!("{} ({rating}/5)", "★".repeat(rating as usize))
+            rel
         }
-    ));
-    if let Some(audio) = &state.audio {
-        lines.push(format!(
-            "音频    {} Hz · {} 声道 · {}",
-            audio.samplerate, audio.channels, audio.format
-        ));
-    }
-    lines.push(format!(
-        "时长    {} / {}",
-        library::duration_text(state.time_pos.unwrap_or(0.0)),
-        library::duration_text(state.duration.unwrap_or(0.0))
-    ));
-    lines.push(format!(
-        "状态    {} · {:.2}x · 音量 {:.0}%",
-        app.mode_label(),
-        state.speed,
-        state.volume
-    ));
-    if let (Some(position), Some(count)) = (state.playlist_pos, state.playlist_count) {
-        lines.push(format!("队列    {}/{}", position + 1, count));
-    }
-    for (row, line) in lines.iter().enumerate() {
-        if row >= height.saturating_sub(4) {
+    };
+    let queue = match (state.playlist_pos, state.playlist_count) {
+        (Some(position), Some(count)) => format!("{} / {count}", position + 1),
+        _ => "—".into(),
+    };
+    let recent = app
+        .cache
+        .recent
+        .iter()
+        .position(|item| item == &path.to_string_lossy())
+        .map(|position| format!("第 {} 位", position + 1))
+        .unwrap_or_else(|| "—".into());
+
+    let codec = state
+        .audio
+        .as_ref()
+        .map(|audio| audio.format.clone())
+        .unwrap_or_else(|| "—".into());
+    let duration_text = library::duration_text(duration);
+    let fields = [
+        ("格式", ext.as_str(), "编码", codec.as_str()),
+        ("码率", bitrate.as_str(), "采样率", sample.as_str()),
+        ("声道", channels.as_str(), "时长", duration_text.as_str()),
+        ("大小", size.as_str(), "年份", year.as_str()),
+        ("流派", genre.as_str(), "音轨", track_no.as_str()),
+        ("文件夹", folder.as_str(), "队列", queue.as_str()),
+        ("最近", recent.as_str(), "评分", stars.as_str()),
+    ];
+    let col_w = rw / 2;
+    let label_w = 8;
+    let mut row_y = y + 9;
+    for (label_a, value_a, label_b, value_b) in fields {
+        if row_y + 1 >= y + height - 3 {
             break;
         }
+        canvas.put(rx, row_y, label_a, Style::new(overlay0(), mantle()));
         canvas.put(
-            x + 2,
-            y + 2 + row,
-            &truncate(line, width.saturating_sub(4)),
-            Style::new(sub1(), mantle()),
+            rx + label_w - 2,
+            row_y,
+            &truncate(value_a, col_w.saturating_sub(label_w + 2)),
+            Style::new(sub1(), mantle()).bold(),
+        );
+        canvas.put(rx + col_w, row_y, label_b, Style::new(overlay0(), mantle()));
+        canvas.put(
+            rx + col_w + label_w - 2,
+            row_y,
+            &truncate(value_b, col_w.saturating_sub(label_w + 2)),
+            Style::new(sub1(), mantle()).bold(),
+        );
+        row_y += 1;
+    }
+
+    if row_y + 1 < y + height - 2 {
+        canvas.put(
+            rx,
+            row_y + 1,
+            &truncate(&format!("路径  {}", path.display()), rw),
+            Style::new(surface2(), mantle()),
+        );
+    }
+
+    // 底栏提示喵~
+    let hint = "R 评分 · f 收藏 · Esc 关闭";
+    let hint_w = text_width(hint);
+    if x + width.saturating_sub(2) > hint_w {
+        canvas.put(
+            x + width - hint_w - 2,
+            y + height - 2,
+            hint,
+            Style::new(surface2(), mantle()),
         );
     }
     let _ = modal_button(

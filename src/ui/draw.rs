@@ -416,6 +416,9 @@ fn draw_library(
             surface0()
         } else if hovered {
             mix(mantle(), surface0(), 0.5)
+        } else if playing {
+            // 播放中的行带一点粉色呼吸感喵~
+            mix(mantle(), pink(), 0.10)
         } else if index % 2 == 0 {
             mix(mantle(), surface0(), 0.22)
         } else {
@@ -491,8 +494,16 @@ fn draw_library(
         } else {
             0
         };
+        // 宽度够的话在右侧补上时长，扫列表时更有节奏喵~
+        let duration_text = library::duration_text(track.meta.duration);
+        let duration_width = if width >= 60 && badge_width > 0 {
+            text_width(&duration_text) + 1
+        } else {
+            0
+        };
         let title_x = x + 12;
-        let title_width = width.saturating_sub(14 + play_width.saturating_add(2) + badge_width);
+        let title_width =
+            width.saturating_sub(14 + play_width.saturating_add(2) + badge_width + duration_width);
         canvas.put(
             title_x,
             y,
@@ -515,14 +526,22 @@ fn draw_library(
                 Style::new(surface2(), background),
             );
         }
+        if duration_width > 0 {
+            canvas.put(
+                x + width - play_width - 2 - badge_width - duration_width,
+                y,
+                &duration_text,
+                Style::new(if playing { sub1() } else { overlay0() }, background),
+            );
+        }
         let folder = app.relative_folder(&track.path);
         if !folder.is_empty() {
             let text = format!(" {folder}");
             let text = truncate(&text, title_width / 3);
             let folder_width = text_width(&text);
-            if folder_width + play_width + badge_width + 12 < width {
+            if folder_width + play_width + badge_width + duration_width + 12 < width {
                 canvas.put(
-                    x + width - play_width - folder_width - badge_width - 3,
+                    x + width - play_width - duration_width - folder_width - badge_width - 3,
                     y,
                     &text,
                     Style::new(mix(overlay0(), accent(track_index + 2), 0.55), background),
