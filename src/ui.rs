@@ -391,6 +391,8 @@ pub enum Hit {
     HomeFavorite(usize),
     HomeFolder(usize),
     HomeStats,
+    StatsBack,
+    StatsClear,
     HomeFolders,
     SettingRow(usize),
     SettingLeft(usize),
@@ -458,6 +460,8 @@ impl Hit {
             Hit::HomeFavorite(_) => "播放这首收藏",
             Hit::HomeFolder(_) => "进入这个文件夹",
             Hit::HomeStats => "收听统计 · v",
+            Hit::StatsBack => "返回上一页 · Esc",
+            Hit::StatsClear => "清空收听统计 · x",
             Hit::HomeFolders => "打开全部页的文件夹",
             Hit::SettingRow(_) => "单击选中 · 双击调整",
             Hit::SettingLeft(_) | Hit::SettingRight(_) => "点击调整",
@@ -723,7 +727,12 @@ pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEve
                 Hit::HomeRecent(index) => app.play_home_recent(index),
                 Hit::HomeFavorite(index) => app.play_home_favorite(index),
                 Hit::HomeFolder(index) => app.open_home_folder(index),
-                Hit::HomeStats => app.open_modal(Modal::Stats),
+                Hit::HomeStats => app.open_stats(),
+                Hit::StatsBack => app.leave_stats(),
+                Hit::StatsClear => {
+                    app.clear_stats();
+                    app.stats_scroll = 0;
+                }
                 Hit::HomeFolders => app.set_view("all"),
                 Hit::DownloadInput => app.dl_editing = true,
                 Hit::DownloadSearch => {
@@ -843,7 +852,6 @@ pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEve
                         app.eq_selected = (app.eq_selected + 1).min(crate::app::EQ_BANDS.len());
                     }
                     crate::app::Modal::AudioDevice => app.device_move(1),
-                    crate::app::Modal::Stats => app.stats_scroll += 1,
                     crate::app::Modal::Keybindings => {
                         app.keybind_selected =
                             (app.keybind_selected + 1).min(crate::keymap::ACTIONS.len() - 1);
@@ -859,6 +867,8 @@ pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEve
                 } else {
                     app.download_move(1);
                 }
+            } else if app.view == "stats" {
+                app.stats_scroll += 1;
             } else {
                 app.move_selection(3);
                 ui.hover = ui.hit_at(mouse.column, mouse.row);
@@ -885,9 +895,6 @@ pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEve
                         app.eq_selected = app.eq_selected.saturating_sub(1);
                     }
                     crate::app::Modal::AudioDevice => app.device_move(-1),
-                    crate::app::Modal::Stats => {
-                        app.stats_scroll = app.stats_scroll.saturating_sub(1);
-                    }
                     crate::app::Modal::Keybindings => {
                         app.keybind_selected = app.keybind_selected.saturating_sub(1);
                     }
@@ -902,6 +909,8 @@ pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEve
                 } else {
                     app.download_move(-1);
                 }
+            } else if app.view == "stats" {
+                app.stats_scroll = app.stats_scroll.saturating_sub(1);
             } else {
                 app.move_selection(-3);
                 ui.hover = ui.hit_at(mouse.column, mouse.row);
@@ -1019,11 +1028,11 @@ fn handle_modal_button(app: &mut crate::app::App, button: ModalButton) {
             }
             _ => {}
         },
-        ModalButton::Clear => match modal {
-            Modal::Stats => app.clear_stats(),
-            Modal::Queue => app.queue_clear(),
-            _ => {}
-        },
+        ModalButton::Clear => {
+            if modal == Modal::Queue {
+                app.queue_clear();
+            }
+        }
         ModalButton::Apply => {
             if modal == Modal::AudioDevice {
                 app.apply_device();

@@ -52,7 +52,6 @@ pub(crate) enum Modal {
     Settings,
     Equalizer,
     AudioDevice,
-    Stats,
     Keybindings,
     Browse,
     TrackMenu,
@@ -126,6 +125,8 @@ pub struct App {
     pub(crate) device_selected: usize,
     pub(crate) devices: Vec<(String, String)>,
     pub(crate) stats_scroll: usize,
+    /// 打开统计页前的视图，返回时恢复。
+    pub(crate) stats_return: String,
     pub(crate) keybind_selected: usize,
     pub(crate) capture_key: bool,
     pub(crate) bindings: HashMap<String, Action>,
@@ -356,6 +357,7 @@ impl App {
             device_selected: 0,
             devices: Vec::new(),
             stats_scroll: 0,
+            stats_return: "home".into(),
             keybind_selected: 0,
             capture_key: false,
             bindings,
@@ -716,9 +718,15 @@ impl App {
                     .recent
                     .iter()
                     .any(|path| path == &track.path.to_string_lossy()),
-                "all" if !folder.is_empty() => {
+                "all" => {
                     let rel = library::relative_folder(&track.path, &roots);
-                    library::within_folder(&rel, &folder)
+                    if folder.is_empty() {
+                        self.cfg.show_subfolder_tracks || rel.is_empty()
+                    } else if self.cfg.show_subfolder_tracks {
+                        library::within_folder(&rel, &folder)
+                    } else {
+                        rel == folder
+                    }
                 }
                 "album" => track.meta.album_key() == self.group_filter,
                 "artist" => track.meta.artist == self.group_filter,
@@ -743,7 +751,12 @@ impl App {
         self.visible = visible;
         // 全部页面在未搜索时把子文件夹顶到最上面，Enter 进入、Space 播放整夹喵~
         self.folder_entries = if view == "all" && self.filter.is_empty() {
-            library::subfolders(&self.tracks, &roots, &self.folder)
+            library::subfolders(
+                &self.tracks,
+                &roots,
+                &self.folder,
+                self.cfg.show_subfolder_tracks,
+            )
         } else {
             Vec::new()
         };
@@ -922,6 +935,7 @@ impl App {
         let queue: Vec<Track> = self
             .tracks
             .iter()
+            // 直接播放整个文件夹时永远连子目录一起播，不管列表里显不显示喵~
             .filter(|track| {
                 let rel = library::relative_folder(&track.path, &roots);
                 library::within_folder(&rel, &folder.path)
@@ -938,7 +952,22 @@ impl App {
     }
 
     pub(crate) fn root_folders(&self) -> Vec<library::Folder> {
-        library::subfolders(&self.tracks, &self.roots(), "")
+        library::subfolders(
+            &self.tracks,
+            &self.roots(),
+            "",
+            self.cfg.show_subfolder_tracks,
+        )
+    }
+
+    pub(crate) fn toggle_subfolder_tracks(&mut self) {
+        self.cfg.show_subfolder_tracks = !self.cfg.show_subfolder_tracks;
+        self.rebuild_visible();
+        self.notify(if self.cfg.show_subfolder_tracks {
+            "子目录歌曲 · 显示"
+        } else {
+            "子目录歌曲 · 只显示当前目录"
+        });
     }
 
     pub(crate) fn total_folders(&self) -> usize {

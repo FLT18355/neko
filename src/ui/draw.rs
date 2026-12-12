@@ -27,6 +27,11 @@ pub fn render(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec
         return;
     }
 
+    if app.view == "stats" {
+        views::draw_stats_page(canvas, app, hover, hits);
+        return;
+    }
+
     draw_header(canvas, app, hover, hits);
     let footer_height = 2usize;
     let footer_y = height - footer_height;

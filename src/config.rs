@@ -35,6 +35,8 @@ pub struct Config {
     pub time_remaining: bool,
     pub transparent: bool,
     pub favorites: Vec<String>,
+    /// 全部页是否把子目录里的歌曲也铺平显示；默认只显示当前目录的歌喵~
+    pub show_subfolder_tracks: bool,
     pub theme: String,
     pub eq_on: bool,
     pub eq_gains: Vec<f64>,
@@ -64,6 +66,7 @@ impl Default for Config {
             time_remaining: false,
             transparent: false,
             favorites: Vec::new(),
+            show_subfolder_tracks: false,
             theme: "mocha".into(),
             eq_on: false,
             eq_gains: vec![0.0; 10],

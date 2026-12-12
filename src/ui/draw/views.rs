@@ -324,7 +324,6 @@ pub fn draw_modal(
         Modal::Settings => draw_settings(canvas, app, hover, hits),
         Modal::Equalizer => draw_equalizer(canvas, app, hover, hits),
         Modal::AudioDevice => draw_devices(canvas, app, hover, hits),
-        Modal::Stats => draw_stats(canvas, app, hover, hits),
         Modal::Keybindings => draw_keybindings(canvas, app, hover, hits),
         Modal::Browse => draw_browse(canvas, app, hover, hits),
         Modal::AddMusic => draw_input(
@@ -1850,77 +1849,179 @@ fn draw_devices(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut V
     );
 }
 
-fn draw_stats(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<(Hit, Rect)>) {
-    let width = 76;
-    let height = canvas.height().saturating_sub(4).clamp(12, 24);
-    let (x, y, width, height) = frame(canvas, width, height, "收听统计", hits);
-    let summary = app.stats_rows();
-    for (row, (label, value)) in summary.iter().enumerate() {
-        let row_y = y + 2 + row;
-        canvas.put(x + 2, row_y, label, Style::new(overlay0(), mantle()));
-        canvas.put(
-            x + 18,
-            row_y,
-            &truncate(value, width.saturating_sub(22)),
-            Style::new(txt(), mantle()).bold(),
-        );
-    }
-    let top_y = y + 2 + summary.len() + 1;
-    canvas.put(
-        x + 2,
-        top_y,
-        "最常播放",
-        Style::new(pink(), mantle()).bold(),
-    );
-    for column in x + 2..x + width - 2 {
-        canvas.put(column, top_y + 1, "─", Style::new(surface0(), mantle()));
-    }
-    let top = app.stats_top(20);
-    let rows = (y + height - 3).saturating_sub(top_y + 2);
-    if top.is_empty() {
-        canvas.put(
-            x + 2,
-            top_y + 2,
-            "还没有收听记录喵，先放一首",
-            Style::new(overlay0(), mantle()),
-        );
+pub(crate) fn draw_stats_page(
+    canvas: &mut Canvas,
+    app: &App,
+    hover: Option<Hit>,
+    hits: &mut Vec<(Hit, Rect)>,
+) {
+    let width = canvas.width();
+    let height = canvas.height();
+    canvas.fill(0, 0, width, height, Style::new(txt(), base()));
+
+    // 左上角返回按钮喵~
+    let back = "‹ 返回";
+    let back_style = if hover == Some(Hit::StatsBack) {
+        Style::new(base(), pink()).bold()
     } else {
-        let offset = app.stats_scroll.min(top.len().saturating_sub(rows.max(1)));
-        for (row, (title, plays, seconds)) in top.iter().skip(offset).take(rows).enumerate() {
-            let index = offset + row;
+        Style::new(pink(), base()).bold()
+    };
+    canvas.put(2, 1, back, back_style);
+    hits.push((Hit::StatsBack, Rect::new(2, 1, text_width(back), 1)));
+
+    // 右上角清空按钮，清空前会弹确认~（其实就是再按一次 x 啦）
+    let clear = "x 清空";
+    let clear_x = width.saturating_sub(text_width(clear) + 3);
+    let clear_style = if hover == Some(Hit::StatsClear) {
+        Style::new(base(), pink()).bold()
+    } else {
+        Style::new(overlay0(), base()).bold()
+    };
+    canvas.put(clear_x, 1, clear, clear_style);
+    hits.push((Hit::StatsClear, Rect::new(clear_x, 1, text_width(clear), 1)));
+
+    canvas.centered(1, "收 听 统 计", Style::new(sub1(), base()).bold());
+
+    // 总时长艺术字，用彩虹渐变一行一个颜色，亮晶晶的喵~
+    let seconds = app.cache.total_seconds.max(0.0);
+    let total = seconds as u64;
+    let stamp = format!(
+        "{:02}:{:02}:{:02}",
+        (total / 3600).min(99),
+        total % 3600 / 60,
+        total % 60
+    );
+    let art = big_clock(&stamp);
+    let art_top = 3usize;
+    for (row, line) in art.iter().enumerate() {
+        let x = width.saturating_sub(text_width(line)) / 2;
+        let color = if row == 4 {
+            pink()
+        } else {
+            rainbow(0.12 + row as f64 * 0.09)
+        };
+        let style = Style::new(color, base()).bold();
+        if art_top + row < height {
+            canvas.put(x, art_top + row, line, style);
+        }
+    }
+    if art_top + 5 < height {
+        let caption = format!("累计收听 · {}", library::human_duration(seconds));
+        canvas.centered(art_top + 5, &caption, Style::new(overlay0(), base()));
+    }
+
+    // 三张小卡片：总播放 / 曲目 / 平均每首喵~
+    let plays: u64 = app.cache.plays.values().sum();
+    let tracks = app.cache.plays.len().max(app.cache.listen_seconds.len());
+    let average = if tracks == 0 {
+        0.0
+    } else {
+        seconds / tracks as f64
+    };
+    let cards = [
+        ("总播放", format!("{plays} 次")),
+        ("曲目", format!("{tracks} 首")),
+        ("平均每首", library::human_duration(average)),
+    ];
+    let card_top = art_top + 7;
+    let gap = 2usize;
+    let margin = 6usize;
+    let card_w = width.saturating_sub(margin * 2 + gap * (cards.len() - 1)) / cards.len();
+    if card_top + 3 < height && card_w >= 12 {
+        for (index, (label, value)) in cards.iter().enumerate() {
+            let x = margin + index * (card_w + gap);
+            canvas.fill(x, card_top, card_w, 3, Style::new(txt(), mantle()));
+            canvas.border(x, card_top, card_w, 3, "", Style::new(surface1(), mantle()));
+            canvas.put(x + 2, card_top + 1, label, Style::new(overlay0(), mantle()));
+            let value_x = x + card_w.saturating_sub(text_width(value) + 2);
             canvas.put(
-                x + 2,
-                top_y + 2 + row,
-                &format!(
-                    "{:>2}. {}  · {plays} 次 · {}",
-                    index + 1,
-                    truncate(title, width.saturating_sub(28)),
-                    library::human_duration(*seconds)
-                ),
-                Style::new(if index == 0 { peach() } else { sub1() }, mantle()),
+                value_x,
+                card_top + 1,
+                value,
+                Style::new(accent(index), mantle()).bold(),
             );
         }
     }
-    let limit = x + width - 2;
-    let mut button_x = x + 2;
-    button_x = modal_button(
-        canvas,
-        button_x,
-        y + height - 2,
-        limit,
-        ModalButton::Clear,
-        hover,
-        hits,
-    );
-    let _ = modal_button(
-        canvas,
-        button_x,
-        y + height - 2,
-        limit,
-        ModalButton::Close,
-        hover,
-        hits,
-    );
+
+    // 最常播放榜，带小方块条形图喵~
+    let top_y = card_top + 4;
+    if top_y + 1 < height {
+        canvas.put(4, top_y, "最常播放", Style::new(pink(), base()).bold());
+        let line_from = 4 + text_width("最常播放") + 2;
+        for column in line_from..width.saturating_sub(4) {
+            canvas.put(column, top_y, "─", Style::new(surface0(), base()));
+        }
+    }
+
+    let top = app.stats_top(40);
+    let list_top = top_y + 1;
+    let list_bottom = height.saturating_sub(2);
+    let rows = list_bottom.saturating_sub(list_top);
+    if rows == 0 {
+        return;
+    }
+    if top.is_empty() {
+        canvas.put(
+            4,
+            list_top,
+            "还没有收听记录喵，先放一首吧~",
+            Style::new(overlay0(), base()),
+        );
+        return;
+    }
+
+    let offset = app.stats_scroll.min(top.len().saturating_sub(rows));
+    let max_plays = top
+        .iter()
+        .map(|(_, plays, _)| *plays)
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let bar_width = width.saturating_sub(58).clamp(6, 30);
+    for (row, (title, plays, seconds)) in top.iter().skip(offset).take(rows).enumerate() {
+        let index = offset + row;
+        let y = list_top + row;
+        let rank_style = match index {
+            0 => Style::new(yellow(), base()).bold(),
+            1 => Style::new(sub1(), base()).bold(),
+            2 => Style::new(peach(), base()).bold(),
+            _ => Style::new(overlay0(), base()),
+        };
+        canvas.put(4, y, &format!("{:>2}", index + 1), rank_style);
+        canvas.put(
+            7,
+            y,
+            &truncate(title, width.saturating_sub(bar_width + 30)),
+            if index == 0 {
+                Style::new(txt(), base()).bold()
+            } else {
+                Style::new(sub1(), base())
+            },
+        );
+        let filled = ((*plays as f64 / max_plays as f64) * bar_width as f64).round() as usize;
+        let bar_x = width.saturating_sub(bar_width + 22);
+        let color = if index == 0 { pink() } else { accent(index) };
+        for column in 0..bar_width {
+            let ch = if column < filled { "█" } else { "░" };
+            let style = if column < filled {
+                Style::new(color, base())
+            } else {
+                Style::new(surface1(), base())
+            };
+            canvas.put(bar_x + column, y, ch, style);
+        }
+        canvas.put(
+            bar_x + bar_width + 1,
+            y,
+            &format!("{plays} 次 · {}", library::human_duration(*seconds)),
+            Style::new(overlay0(), base()),
+        );
+    }
+
+    let hint = "Esc 返回 · j/k 滚动 · x 清空统计";
+    if height >= 2 {
+        canvas.centered(height - 1, hint, Style::new(surface2(), base()));
+    }
 }
 
 fn draw_keybindings(

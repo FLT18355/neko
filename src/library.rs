@@ -371,8 +371,13 @@ pub fn within_folder(rel: &str, folder: &str) -> bool {
     folder.is_empty() || rel == folder || rel.starts_with(&format!("{folder}/"))
 }
 
-/// 列出当前目录的直接子文件夹，带递归歌曲数和时长；不在根目录时首位是「返回上级」。
-pub fn subfolders(tracks: &[Track], roots: &[PathBuf], current: &str) -> Vec<Folder> {
+/// 列出当前目录的直接子文件夹喵~ recursive 决定统计里要不要算上更深层的歌曲。
+pub fn subfolders(
+    tracks: &[Track],
+    roots: &[PathBuf],
+    current: &str,
+    recursive: bool,
+) -> Vec<Folder> {
     let mut map: BTreeMap<String, (usize, f64)> = BTreeMap::new();
     for track in tracks {
         let rel = relative_folder(&track.path, roots);
@@ -392,9 +397,12 @@ pub fn subfolders(tracks: &[Track], roots: &[PathBuf], current: &str) -> Vec<Fol
         } else {
             format!("{current}/{child}")
         };
-        let entry = map.entry(path).or_insert((0, 0.0));
-        entry.0 += 1;
-        entry.1 += track.meta.duration;
+        let entry = map.entry(path.clone()).or_insert((0, 0.0));
+        // 关闭「子目录歌曲」时只统计直接放在这一层文件夹里的歌喵~
+        if recursive || rel == path {
+            entry.0 += 1;
+            entry.1 += track.meta.duration;
+        }
     }
 
     let mut out = Vec::new();
@@ -402,7 +410,14 @@ pub fn subfolders(tracks: &[Track], roots: &[PathBuf], current: &str) -> Vec<Fol
         let path = parent_folder(current);
         let (count, duration) = tracks
             .iter()
-            .filter(|track| within_folder(&relative_folder(&track.path, roots), &path))
+            .filter(|track| {
+                let rel = relative_folder(&track.path, roots);
+                if recursive {
+                    within_folder(&rel, &path)
+                } else {
+                    rel == path
+                }
+            })
             .fold((0, 0.0), |(count, duration), track| {
                 (count + 1, duration + track.meta.duration)
             });

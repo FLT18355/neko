@@ -15,6 +15,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         handle_download_page(app, key);
         return;
     }
+    if app.view == "stats" {
+        handle_stats_page(app, key);
+        return;
+    }
     if app.lyrics_full && key.code == KeyCode::Esc {
         app.lyrics_full = false;
         app.notify("退出全屏歌词");
@@ -191,15 +195,6 @@ fn handle_modal(app: &mut App, key: KeyEvent) {
             KeyCode::Char('r') => app.open_modal(Modal::AudioDevice),
             _ => {}
         },
-        Modal::Stats => match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => app.close_modal(),
-            KeyCode::Up | KeyCode::Char('k') => {
-                app.stats_scroll = app.stats_scroll.saturating_sub(1);
-            }
-            KeyCode::Down | KeyCode::Char('j') => app.stats_scroll += 1,
-            KeyCode::Char('x') => app.clear_stats(),
-            _ => {}
-        },
         Modal::Queue => match key.code {
             KeyCode::Esc | KeyCode::Char('q') => app.close_modal(),
             KeyCode::Char('k') | KeyCode::Char('K')
@@ -246,6 +241,28 @@ fn handle_modal(app: &mut App, key: KeyEvent) {
 }
 
 /// 下载页的键盘：编辑时输入文字，收起焦点后方向键翻候选喵~
+/// 统计页是全屏页面，Esc 返回，j/k 滚动榜单喵~
+fn handle_stats_page(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('q') => app.leave_stats(),
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.stats_scroll = app.stats_scroll.saturating_sub(1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => app.stats_scroll += 1,
+        KeyCode::Char('x') => {
+            app.clear_stats();
+            app.stats_scroll = 0;
+        }
+        _ => {
+            if let Some(action) =
+                keymap::key_name(key).and_then(|name| app.bindings.get(&name).copied())
+            {
+                app.run_action(action);
+            }
+        }
+    }
+}
+
 fn handle_download_page(app: &mut App, key: KeyEvent) {
     let show_formats = app.dl_formatting || !app.dl_formats.is_empty();
     if app.dl_editing {

@@ -116,7 +116,7 @@ impl App {
             Action::Info => self.open_modal(Modal::Info),
             Action::Help => self.open_modal(Modal::Help),
             Action::Rating => self.rate_selected(),
-            Action::Stats => self.open_modal(Modal::Stats),
+            Action::Stats => self.open_stats(),
             Action::AudioDevice => self.open_modal(Modal::AudioDevice),
             Action::Theme => self.cycle_theme(),
             Action::Keybindings => self.open_modal(Modal::Keybindings),
@@ -718,10 +718,6 @@ impl App {
                     .unwrap_or(0);
                 self.input_clear();
             }
-            Modal::Stats => {
-                self.stats_scroll = 0;
-                self.input_clear();
-            }
             Modal::Queue => {
                 self.queue_selected = self
                     .queue_selected
@@ -1064,27 +1060,6 @@ impl App {
             .unwrap_or_else(|| raw.to_string())
     }
 
-    pub(crate) fn stats_rows(&self) -> Vec<(String, String)> {
-        let plays: u64 = self.cache.plays.values().sum();
-        let tracks = self.cache.plays.len().max(self.cache.listen_seconds.len());
-        vec![
-            (
-                "总收听".into(),
-                library::human_duration(self.cache.total_seconds),
-            ),
-            ("总播放".into(), format!("{plays} 次")),
-            ("曲目".into(), format!("{tracks} 首")),
-            (
-                "平均每首".into(),
-                library::human_duration(if tracks == 0 {
-                    0.0
-                } else {
-                    self.cache.total_seconds / tracks as f64
-                }),
-            ),
-        ]
-    }
-
     pub(crate) fn stats_top(&self, limit: usize) -> Vec<(String, u64, f64)> {
         let mut items: Vec<(String, u64, f64)> = self
             .cache
@@ -1104,6 +1079,26 @@ impl App {
         });
         items.truncate(limit);
         items
+    }
+
+    pub(crate) fn open_stats(&mut self) {
+        if self.view != "stats" {
+            self.stats_return = self.view.clone();
+        }
+        self.view = "stats".into();
+        self.stats_scroll = 0;
+        self.dl_editing = false;
+    }
+
+    pub(crate) fn leave_stats(&mut self) {
+        let view = if matches!(self.stats_return.as_str(), "stats" | "folder") {
+            "home".to_string()
+        } else {
+            self.stats_return.clone()
+        };
+        self.view = view;
+        self.selected = 0;
+        self.rebuild_visible();
     }
 
     pub(crate) fn clear_stats(&mut self) {
@@ -1455,6 +1450,15 @@ impl App {
             ),
             ("搜索数量".into(), format!("{} 个", self.cfg.download_limit)),
             ("下载目录".into(), download_dir),
+            (
+                "子目录歌曲".into(),
+                if self.cfg.show_subfolder_tracks {
+                    "显示"
+                } else {
+                    "只显示当前目录"
+                }
+                .into(),
+            ),
         ]
     }
 
@@ -1555,6 +1559,11 @@ impl App {
                 self.cfg.download_limit =
                     (self.cfg.download_limit as isize + delta).clamp(3, 30) as usize;
                 self.notify(format!("搜索数量 · {} 个", self.cfg.download_limit));
+            }
+            26 => {
+                if delta != 0 {
+                    self.toggle_subfolder_tracks();
+                }
             }
             20 | 21 | 25 => {}
             _ => {}
