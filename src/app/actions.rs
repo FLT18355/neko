@@ -530,6 +530,24 @@ impl App {
         }
     }
 
+    /// 全屏播放里点爱心时，收藏的是正在播放的这首，而不是列表选中项喵~
+    pub(crate) fn toggle_favorite_current(&mut self) {
+        let Some(path) = self.current_path() else {
+            self.notify("没有正在播放的曲目喵");
+            return;
+        };
+        let added = self.cfg.toggle_favorite(&path);
+        if self.view == "fav" {
+            self.rebuild_visible();
+        }
+        let title = self.title_for(&path.to_string_lossy());
+        if added {
+            self.notify(format!("已收藏 · {title}"));
+        } else {
+            self.notify(format!("取消收藏 · {title}"));
+        }
+    }
+
     pub(crate) fn toggle_favorite(&mut self) {
         let Some(track) = self.selected_track().cloned() else {
             self.notify("没有选中曲目喵");

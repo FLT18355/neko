@@ -779,7 +779,13 @@ pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEve
                 Hit::Next => app.skip(true),
                 Hit::Mode => app.cycle_mode(),
                 Hit::Shuffle => app.shuffle_now(),
-                Hit::Favorite => app.toggle_favorite(),
+                Hit::Favorite => {
+                    if app.lyrics_full {
+                        app.toggle_favorite_current();
+                    } else {
+                        app.toggle_favorite();
+                    }
+                }
                 Hit::Search => app.open_modal(crate::app::Modal::Search),
                 Hit::Settings => app.open_modal(crate::app::Modal::Settings),
                 Hit::Help => app.open_modal(crate::app::Modal::Help),

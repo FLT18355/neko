@@ -47,8 +47,15 @@ pub fn draw_full_lyrics(
     canvas.fill(0, 0, width, height, Style::new(txt(), base()));
     let state = &app.mpv.state;
     let Some(path) = state.path.as_ref() else {
+        let art = ["   /\\_/\\   ", "  ( o.o )  ", "   > ^ <   "];
+        let start = height.saturating_sub(art.len() + 4) / 2;
+        for (row, line) in art.iter().enumerate() {
+            let text = line.trim_end();
+            let x = (width.saturating_sub(text_width(text))) / 2;
+            canvas.put(x, start + row, text, Style::new(accent(row), base()).bold());
+        }
         canvas.centered(
-            height / 2,
+            start + art.len() + 1,
             "没有正在播放的曲目喵",
             Style::new(overlay0(), base()),
         );
@@ -70,6 +77,8 @@ pub fn draw_full_lyrics(
         ));
         return;
     };
+    let track = app.tracks.iter().find(|track| &track.path == path);
+    let meta = track.map(|track| &track.meta);
     let title = state
         .metadata
         .get("title")
@@ -84,37 +93,113 @@ pub fn draw_full_lyrics(
         .metadata
         .get("artist")
         .filter(|value| !value.is_empty())
-        .cloned();
+        .cloned()
+        .or_else(|| meta.map(|meta| meta.artist.clone()))
+        .filter(|artist| !artist.is_empty())
+        .unwrap_or_else(|| "未知歌手".into());
+    let album = state
+        .metadata
+        .get("album")
+        .filter(|value| !value.is_empty())
+        .cloned()
+        .or_else(|| meta.map(|meta| meta.album.clone()))
+        .filter(|album| !album.is_empty());
+    let year = meta
+        .map(|meta| meta.year)
+        .filter(|year| *year > 0)
+        .map(|year| year.to_string());
+    let rating = app.rating_of(path);
+    let favorite = app.cfg.is_favorite(path);
 
-    let bar_y = height.saturating_sub(3);
-    let bar_x = 2usize;
-    let bar_width = width.saturating_sub(4);
-    let body_bottom = bar_y.saturating_sub(1);
-
-    // 左栏：曲目信息 + 歌词
-    let left_x = 2usize;
-    let left_width = ((width * 58) / 100).clamp(28, width.saturating_sub(24));
-    let heading = format!(
-        "{} {}",
-        NOTE,
-        truncate(&title, left_width.saturating_sub(2))
+    // 顶部：渐变封面 + 标题卡，右边是播放状态喵~
+    let header_rows = 4usize;
+    let cover_w = 9usize;
+    let cover_h = header_rows;
+    draw_cover_block(canvas, path, 2, 1, cover_w, cover_h, false);
+    let text_x = 2 + cover_w + 3;
+    let right_info_w = 24usize;
+    let title_w = width.saturating_sub(text_x + right_info_w + 4);
+    canvas.put(
+        text_x,
+        1,
+        &truncate(&title, title_w),
+        Style::new(pink(), base()).bold(),
     );
-    canvas.put(left_x, 1, &heading, Style::new(pink(), base()).bold());
-    if let Some(artist) = artist {
+    canvas.put(
+        text_x,
+        2,
+        &truncate(&artist, title_w),
+        Style::new(sub0(), base()).bold(),
+    );
+    let album_line = match (album, year) {
+        (Some(album), Some(year)) => format!("{album} · {year}"),
+        (Some(album), None) => album,
+        (None, Some(year)) => year,
+        (None, None) => String::new(),
+    };
+    canvas.put(
+        text_x,
+        3,
+        &truncate(&album_line, title_w),
+        Style::new(overlay0(), base()),
+    );
+    // 评分、收藏和音量做成小徽章
+    let mut badge_x = text_x;
+    if rating > 0 {
+        let stars = format!("{} {rating}/5", "★".repeat(rating as usize));
         canvas.put(
-            left_x,
-            2,
-            &truncate(&artist, left_width),
-            Style::new(sub0(), base()),
+            badge_x,
+            4,
+            &truncate(&stars, title_w),
+            Style::new(yellow(), base()),
+        );
+        badge_x += text_width(&stars) + 2;
+    }
+    if favorite && title_w > 12 && badge_x + text_width("♥ 收藏") < text_x + title_w {
+        canvas.put(badge_x, 4, "♥ 收藏", Style::new(maroon(), base()).bold());
+    }
+
+    let status = if state.pause {
+        format!("{PAUSE} 已暂停")
+    } else {
+        format!("{PLAY} 正在播放")
+    };
+    let status_w = text_width(&status);
+    let status_x = width.saturating_sub(status_w + 3);
+    canvas.put(
+        status_x,
+        1,
+        &status,
+        Style::new(if state.pause { peach() } else { pink() }, base()).bold(),
+    );
+    let mode = format!("{REPEAT} {}", app.mode_label());
+    let mode_x = width.saturating_sub(text_width(&mode) + 3);
+    canvas.put(mode_x, 2, &mode, Style::new(mauve(), base()));
+    let volume = format!("{VOL} {:.0}%", state.volume);
+    let volume_x = width.saturating_sub(text_width(&volume) + 3);
+    canvas.put(volume_x, 3, &volume, Style::new(sub1(), base()));
+
+    // 渐变分隔线
+    for column in 2..width.saturating_sub(2) {
+        let ratio = column as f64 / width.max(1) as f64;
+        canvas.put(
+            column,
+            5,
+            "─",
+            Style::new(mix(surface0(), rainbow(ratio), 0.45), base()),
         );
     }
-    if app.lrc_offset.abs() > 0.01 {
-        let badge = format!("{:+.1}s", app.lrc_offset);
-        let x = left_x + left_width.saturating_sub(text_width(&badge));
-        canvas.put(x, 2, &badge, Style::new(surface2(), base()));
-    }
 
-    let head = 4usize;
+    // 底部：进度条、时间、控制按钮。
+    let bar_y = height.saturating_sub(4);
+    let info_y = height.saturating_sub(3);
+    let controls_y = height.saturating_sub(2);
+    let body_bottom = bar_y.saturating_sub(1);
+
+    // 左栏歌词
+    let left_x = 2usize;
+    let left_width = ((width * 58) / 100).clamp(28, width.saturating_sub(26));
+    let head = 7usize;
     let area = body_bottom.saturating_sub(head);
     if let Some((index, lines)) = app.current_lyric() {
         if area > 0 {
@@ -123,13 +208,7 @@ pub fn draw_full_lyrics(
             let y0 = head + area.saturating_sub(count) / 2;
             for (line_index, (_, text)) in lines.iter().enumerate().skip(start).take(count) {
                 let y = y0 + line_index - start;
-                let style = if line_index == index {
-                    Style::new(pink(), base()).bold()
-                } else if line_index < index {
-                    Style::new(surface2(), base())
-                } else {
-                    Style::new(overlay0(), base())
-                };
+                let distance = line_index.abs_diff(index);
                 let content = if line_index == index {
                     format!("{} {}", NOTE, text)
                 } else {
@@ -137,6 +216,27 @@ pub fn draw_full_lyrics(
                 };
                 let content = truncate(&content, left_width);
                 let x = left_x + left_width.saturating_sub(text_width(&content)) / 2;
+                if line_index == index {
+                    // 当前行铺一条柔和的粉色底，左右各留一点呼吸空间喵~
+                    let band_x = left_x + 1;
+                    let band_w = left_width.saturating_sub(2);
+                    canvas.fill(
+                        band_x,
+                        y,
+                        band_w,
+                        1,
+                        Style::new(txt(), mix(base(), pink(), 0.14)),
+                    );
+                }
+                let style = if line_index == index {
+                    Style::new(pink(), mix(base(), pink(), 0.14)).bold()
+                } else if line_index < index {
+                    let fade = 0.18 + 0.5 / (distance as f64 + 1.0);
+                    Style::new(mix(surface2(), sub0(), fade), base())
+                } else {
+                    let fade = 0.12 + 0.4 / (distance as f64 + 1.0);
+                    Style::new(mix(overlay0(), sub1(), fade), base())
+                };
                 canvas.put(x, y, &content, style);
             }
         }
@@ -144,29 +244,40 @@ pub fn draw_full_lyrics(
         let message = truncate("没有找到同名的 .lrc 喵", left_width);
         let x = left_x + left_width.saturating_sub(text_width(&message)) / 2;
         canvas.put(x, head + area / 2, &message, Style::new(overlay0(), base()));
+        let hint = truncate("按 i 看曲目详情，Ctrl+F 返回", left_width);
+        let x = left_x + left_width.saturating_sub(text_width(&hint)) / 2;
+        if area > 2 {
+            canvas.put(
+                x,
+                head + area / 2 + 1,
+                &hint,
+                Style::new(surface2(), base()),
+            );
+        }
     }
 
-    // 三块分格：左歌词 │ 右上时钟 ─ 右下频谱
+    // 右栏：点阵时钟 + 频谱，中间用渐变竖线隔开喵~
     let right_x = left_x + left_width + 2;
     let right_width = width.saturating_sub(right_x + 2);
     let divider_x = left_x + left_width + 1;
-    let divider_y = 12usize.min(body_bottom.saturating_sub(3));
-    let divider_style = Style::new(surface0(), base());
-    for row in 1..body_bottom {
-        canvas.put(divider_x, row, "│", divider_style);
+    for row in 5..body_bottom {
+        let ratio = row as f64 / height.max(1) as f64;
+        canvas.put(
+            divider_x,
+            row,
+            "│",
+            Style::new(mix(surface0(), mauve(), 0.35 + ratio * 0.2), base()),
+        );
     }
     if right_width > 0 {
-        canvas.put(divider_x, divider_y, "├", divider_style);
-        for column in right_x..right_x + right_width {
-            canvas.put(column, divider_y, "─", divider_style);
-        }
-    }
-    let clock_y = 1 + divider_y.saturating_sub(6) / 2;
-    if right_width > 0 {
+        let clock_top = head;
         let rows = big_clock(&crate::clock::now());
         let clock_width = text_width(&rows[0]);
-        if right_width >= clock_width {
-            let clock_x = right_x + right_width.saturating_sub(clock_width) / 2;
+        let clock_y = clock_top + 1;
+        let clock_fits = right_width >= clock_width && clock_y + 5 < bar_y;
+        let divider_y;
+        if clock_fits {
+            let clock_x = right_x + (right_width - clock_width) / 2;
             for (row, text) in rows.iter().enumerate() {
                 let color = mix(peach(), pink(), row as f64 / 4.0);
                 canvas.put(
@@ -176,54 +287,115 @@ pub fn draw_full_lyrics(
                     Style::new(color, base()).bold(),
                 );
             }
+            let queue = match (state.playlist_pos, state.playlist_count) {
+                (Some(position), Some(count)) => format!("{LIST} {}/{}", position + 1, count),
+                _ => format!("{LIST} —"),
+            };
+            let info_y = clock_y + 6;
+            if info_y + 1 < bar_y {
+                let info = format!("{queue} · {VOL} {:.0}%", state.volume);
+                let info = truncate(&info, right_width);
+                let x = right_x + (right_width - text_width(&info)) / 2;
+                canvas.put(x, info_y, &info, Style::new(surface2(), base()));
+                divider_y = info_y + 1;
+            } else {
+                divider_y = clock_y + 5;
+            }
         } else {
             let compact = truncate(&format!("{} {}", CLOCK, crate::clock::now()), right_width);
-            let x = right_x + right_width.saturating_sub(text_width(&compact));
-            canvas.put(x, clock_y, &compact, Style::new(peach(), base()).bold());
+            let x = right_x + (right_width - text_width(&compact)) / 2;
+            canvas.put(
+                x,
+                clock_top + 1,
+                &compact,
+                Style::new(peach(), base()).bold(),
+            );
+            divider_y = clock_top + 3;
+        }
+        let divider_y = divider_y.min(body_bottom.saturating_sub(2));
+        canvas.put(divider_x, divider_y, "├", Style::new(surface1(), base()));
+        for column in right_x..right_x + right_width {
+            canvas.put(
+                column,
+                divider_y,
+                "─",
+                Style::new(mix(surface0(), mauve(), 0.4), base()),
+            );
+        }
+        let cava_top = divider_y + 1;
+        let cava_height = body_bottom.saturating_sub(cava_top);
+        if right_width >= 6 && cava_height >= 2 {
+            draw_cava(canvas, app, right_x, cava_top, right_width, cava_height);
         }
     }
-    let cava_top = divider_y + 1;
-    let cava_height = body_bottom.saturating_sub(cava_top);
-    if right_width >= 6 && cava_height >= 2 {
-        draw_cava(canvas, app, right_x, cava_top, right_width, cava_height);
-    }
 
+    // 进度条：已播放部分渐变，进度头用小圆点喵~
     let time = state.time_pos.unwrap_or(0.0);
-    let duration = state.duration.unwrap_or(0.0);
+    let duration = state
+        .duration
+        .or_else(|| meta.map(|meta| meta.duration))
+        .unwrap_or(0.0);
     let ratio = if duration > 0.0 {
         (time / duration).clamp(0.0, 1.0)
     } else {
         0.0
     };
+    let bar_x = 2usize;
+    let bar_width = width.saturating_sub(4);
     let filled = (bar_width as f64 * ratio).round() as usize;
     for column in 0..bar_width {
         let local = column as f64 / bar_width.max(1) as f64;
         let (ch, color) = if column < filled {
-            ("━", mix(pink(), mauve(), local))
+            ("━", mix(mauve(), pink(), local))
         } else {
             ("─", surface0())
         };
         canvas.put(bar_x + column, bar_y, ch, Style::new(color, base()));
     }
+    if filled > 0 && filled < bar_width {
+        canvas.put(
+            bar_x + filled,
+            bar_y,
+            "●",
+            Style::new(pink(), base()).bold(),
+        );
+    }
     hits.push((Hit::Progress, Rect::new(bar_x, bar_y, bar_width.max(1), 1)));
+
     let time_label = if app.remaining {
         format!("-{}", library::duration_text((duration - time).max(0.0)))
     } else {
         library::duration_text(time)
     };
-    let stamp = format!("{time_label} / {}", library::duration_text(duration));
-    canvas.put(
-        bar_x,
-        height.saturating_sub(2),
-        &stamp,
-        Style::new(sub0(), base()),
+    let stamp = format!("{time_label} / {}", library::track_duration(duration));
+    canvas.put(bar_x, info_y, &stamp, Style::new(sub1(), base()));
+    hits.push((Hit::Time, Rect::new(bar_x, info_y, text_width(&stamp), 1)));
+
+    // 中间小信息条
+    let center = format!(
+        "{} {} · {} 声道 · {:.0}%",
+        app.mode_label(),
+        state
+            .audio
+            .as_ref()
+            .map(|audio| format!("{:.1} kHz", audio.samplerate as f64 / 1000.0))
+            .unwrap_or_else(|| "—".into()),
+        state
+            .audio
+            .as_ref()
+            .map(|audio| audio.channels)
+            .unwrap_or(0),
+        state.volume
     );
-    hits.push((
-        Hit::Time,
-        Rect::new(bar_x, height.saturating_sub(2), text_width(&stamp), 1),
-    ));
+    // 太窄时中间信息条会让位，先把时间和提示留清楚喵~
+    if width >= 90 {
+        let center = truncate(&center, width.saturating_sub(48));
+        let center_x = (width.saturating_sub(text_width(&center))) / 2;
+        canvas.put(center_x, info_y, &center, Style::new(surface2(), base()));
+    }
+
     let hint = if state.pause {
-        "已暂停 · 空格继续 · Ctrl+F / Esc 返回"
+        "空格继续 · Ctrl+F / Esc 返回"
     } else {
         "空格暂停 · n / p 切歌 · Ctrl+F / Esc 返回"
     };
@@ -231,7 +403,7 @@ pub fn draw_full_lyrics(
     let hint_x = width.saturating_sub(hint_width + 2);
     canvas.put(
         hint_x,
-        height.saturating_sub(2),
+        info_y,
         hint,
         Style::new(
             if hover == Some(Hit::LyricsFullBack) {
@@ -244,14 +416,79 @@ pub fn draw_full_lyrics(
     );
     hits.push((
         Hit::LyricsFullBack,
-        Rect::new(hint_x, height.saturating_sub(2), hint_width, 1),
+        Rect::new(hint_x, info_y, hint_width, 1),
     ));
+
+    // 底部可点击控制条喵~
+    let controls: [(String, Hit); 7] = [
+        (PREV.to_string(), Hit::Prev),
+        (
+            if state.pause { PLAY } else { PAUSE }.to_string(),
+            Hit::PlayPause,
+        ),
+        (NEXT.to_string(), Hit::Next),
+        (
+            if favorite { HEART } else { HEART_O }.to_string(),
+            Hit::Favorite,
+        ),
+        (REPEAT.to_string(), Hit::Mode),
+        (RANDOM.to_string(), Hit::Shuffle),
+        (LIST.to_string(), Hit::Queue),
+    ];
+    let cell = 3usize;
+    let total = controls.len() * cell;
+    let mut control_x = (width.saturating_sub(total)) / 2;
+    for (index, (icon, hit)) in controls.iter().enumerate() {
+        let is_playing = index == 1;
+        let hovered = hover == Some(*hit);
+        if hovered {
+            canvas.fill(
+                control_x,
+                controls_y,
+                cell,
+                1,
+                Style::new(txt(), mix(base(), surface0(), 0.8)),
+            );
+        }
+        let color = if hovered || is_playing {
+            pink()
+        } else if index >= 3 {
+            sub1()
+        } else {
+            sub0()
+        };
+        canvas.put(
+            control_x + 1,
+            controls_y,
+            icon,
+            Style::new(
+                color,
+                if hovered {
+                    mix(base(), surface0(), 0.8)
+                } else {
+                    base()
+                },
+            )
+            .bold(),
+        );
+        hits.push((*hit, Rect::new(control_x, controls_y, cell, 1)));
+        control_x += cell;
+    }
 }
 
 /// 频谱条：每列取一个频段，底部对齐，顶端用八分块补齐。
 fn draw_cava(canvas: &mut Canvas, app: &App, x: usize, y: usize, width: usize, height: usize) {
     const BLOCKS: [&str; 9] = ["", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
     let bars = width / 2; // 每两根柱子留一列空隙，才看得出一根根
+    // 先铺一条很淡的底部基线
+    for column in 0..width {
+        canvas.put(
+            x + column,
+            y + height - 1,
+            "▁",
+            Style::new(surface0(), base()),
+        );
+    }
     for bar in 0..bars {
         let column = bar * 2;
         let band = bar * crate::viz::BANDS / bars.max(1);
@@ -259,8 +496,9 @@ fn draw_cava(canvas: &mut Canvas, app: &App, x: usize, y: usize, width: usize, h
         let eighths = (level * (height * 8) as f64).round() as usize;
         let full = (eighths / 8).min(height);
         let rest = eighths % 8;
+        let hue = rainbow(bar as f64 / bars.max(1) as f64 * 0.65);
         for row in 0..full {
-            let color = mix(mauve(), peach(), row as f64 / height as f64);
+            let color = mix(hue, peach(), row as f64 / height.max(1) as f64 * 0.6);
             canvas.put(
                 x + column,
                 y + height - 1 - row,
@@ -269,12 +507,21 @@ fn draw_cava(canvas: &mut Canvas, app: &App, x: usize, y: usize, width: usize, h
             );
         }
         if rest > 0 && full < height {
-            let color = mix(mauve(), peach(), full as f64 / height as f64);
+            let color = mix(hue, peach(), full as f64 / height.max(1) as f64 * 0.6);
             canvas.put(
                 x + column,
                 y + height - 1 - full,
                 BLOCKS[rest],
                 Style::new(color, base()),
+            );
+        }
+        // 顶端点一颗小亮点，像夜空里的星星
+        if rest == 0 && full > 0 && full < height {
+            canvas.put(
+                x + column,
+                y + height - 1 - full,
+                "╻",
+                Style::new(mix(hue, txt(), 0.5), base()),
             );
         }
     }
