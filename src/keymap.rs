@@ -211,6 +211,8 @@ pub const DEFAULT_BINDINGS: &[(Action, &str)] = &[
     (Action::MoveFile, "alt+m"),
     (Action::CopyFile, "alt+y"),
     (Action::NewFolder, "alt+n"),
+    // Termux 等终端吞掉 Alt 时还能用 Shift+N 喵~
+    (Action::NewFolder, "shift+n"),
 ];
 
 impl Action {
@@ -408,7 +410,10 @@ pub fn key_name(key: KeyEvent) -> Option<String> {
         KeyCode::Char(' ') => "space".to_string(),
         KeyCode::Char(ch) if ch.is_alphabetic() => {
             // 部分终端（kitty 键盘协议）上报小写字母 + SHIFT，不能只看大小写。
-            if ch.is_uppercase() || key.modifiers.contains(KeyModifiers::SHIFT) {
+            // 但带了 Alt 的大写字母可能是终端把 Alt+N 报成了大写，先当 alt+n 处理喵~
+            let shifted = key.modifiers.contains(KeyModifiers::SHIFT)
+                || (ch.is_uppercase() && !key.modifiers.contains(KeyModifiers::ALT));
+            if shifted {
                 mods.push_str("shift+");
             }
             ch.to_lowercase().to_string()

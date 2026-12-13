@@ -6,12 +6,13 @@ use crossterm::event::{
     DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
     PushKeyboardEnhancementFlags,
 };
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use crossterm::execute;
 use crossterm::terminal::{
     self, EnterAlternateScreen, LeaveAlternateScreen, SetTitle, disable_raw_mode, enable_raw_mode,
 };
 use std::io::{self, Stdout, Write};
+use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthChar;
 
 use crate::app::Modal;
@@ -540,6 +541,9 @@ impl Hit {
     }
 }
 
+/// Termux 会把 Alt+N 拆成 ESC 和 n 两个事件；这段窗口内把它们合并喵~
+const ALT_MERGE_WINDOW: Duration = Duration::from_millis(60);
+
 #[derive(Default)]
 pub struct UiState {
     pub hover: Option<Hit>,
@@ -549,6 +553,8 @@ pub struct UiState {
     pub dragging_scrollbar: bool,
     /// 下一次绘制整帧重发，用于动画结束或交互后修复终端自己重排造成的空洞。
     pub force_full: bool,
+    /// 刚收到的半截 Alt 序列（终端拆开的 ESC），等一个字符来合并喵~
+    pub pending_alt: Option<Instant>,
     settle_frames: u8,
     was_animating: bool,
 }
@@ -674,6 +680,27 @@ impl Drop for Terminal {
 }
 
 pub fn handle_key(app: &mut crate::app::App, ui: &mut UiState, key: crossterm::event::KeyEvent) {
+    // 上一帧攒着的 Esc：后面紧跟的字符说明这是被终端拆开的 Alt+键喵~
+    if let Some(at) = ui.pending_alt.take() {
+        let mergeable = key.modifiers.is_empty()
+            && matches!(key.code, KeyCode::Char(_))
+            && at.elapsed() <= ALT_MERGE_WINDOW;
+        if mergeable {
+            let merged = KeyEvent::new(key.code, KeyModifiers::ALT);
+            deliver_key(app, ui, merged);
+            return;
+        }
+        deliver_key(app, ui, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    }
+    if key.modifiers.is_empty() && key.code == KeyCode::Esc {
+        // 先别急着当成 Esc，等半拍看看有没有跟着字符喵~
+        ui.pending_alt = Some(Instant::now());
+        return;
+    }
+    deliver_key(app, ui, key);
+}
+
+fn deliver_key(app: &mut crate::app::App, ui: &mut UiState, key: KeyEvent) {
     let modal = app.modal;
     let lyrics_full = app.lyrics_full;
     ui.last_click = None;
@@ -684,7 +711,22 @@ pub fn handle_key(app: &mut crate::app::App, ui: &mut UiState, key: crossterm::e
         ui.force_full = true;
     }
 }
+
+/// 主循环每帧调用：没等到后续字符的 Esc 补发成普通 Esc 喵~
+pub fn flush_pending_esc(app: &mut crate::app::App, ui: &mut UiState) {
+    if let Some(at) = ui.pending_alt
+        && at.elapsed() > ALT_MERGE_WINDOW
+    {
+        ui.pending_alt = None;
+        deliver_key(app, ui, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    }
+}
+
 pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEvent) {
+    // 鼠标动作前先把半截 Esc 落地，避免 ESC 和点击顺序颠倒喵~
+    if ui.pending_alt.take().is_some() {
+        deliver_key(app, ui, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    }
     match mouse.kind {
         MouseEventKind::Moved => {
             // 悬停只影响一两行，差异渲染足够，不必整屏重画喵~

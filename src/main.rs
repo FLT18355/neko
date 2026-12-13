@@ -130,19 +130,24 @@ fn main() {
     let mut last_alive = Instant::now();
     loop {
         app.tick();
+        ui::flush_pending_esc(&mut app, &mut ui_state);
         if let Err(err) = terminal.draw(&app, &mut ui_state) {
             eprintln!("绘制界面失败：{err}");
             break;
         }
         // 动画期间 30 帧/秒；播放时 25 帧/秒让频谱顺滑；空闲降回 5 帧/秒省 CPU
         let idle = app.mpv.state.path.is_none() || app.mpv.state.pause;
-        let wait = if app.animating() {
+        let mut wait = if app.animating() {
             33
         } else if idle {
             200
         } else {
             40
         };
+        // 攒着半截 Esc 时尽快回来看一眼，Esc 不能让主人等太久喵~
+        if ui_state.pending_alt.is_some() {
+            wait = wait.min(15);
+        }
         if event::poll(Duration::from_millis(wait)).unwrap_or(false) {
             match event::read() {
                 Ok(Event::Key(key)) if key.kind != KeyEventKind::Release => {

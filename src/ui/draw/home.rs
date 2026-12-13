@@ -67,6 +67,24 @@ fn draw_hero(
         format!("{PAW} 欢迎回来")
     };
     canvas.border(x, top, width, height, "", Style::new(surface1(), mantle()));
+    // 底边是一条从薰衣草紫流到粉色的细河，尾巴上再点一颗小星喵~
+    for column in x + 1..x + width.saturating_sub(1) {
+        let ratio = (column - x) as f64 / width.max(1) as f64;
+        canvas.put(
+            column,
+            top + height - 1,
+            "─",
+            Style::new(mix(lavender(), pink(), ratio), mantle()),
+        );
+    }
+    if width >= 28 {
+        canvas.put(
+            x + width - 3,
+            top,
+            "✦",
+            Style::new(mix(pink(), yellow(), 0.4), mantle()),
+        );
+    }
     canvas.put(
         x + 2,
         top,
@@ -255,6 +273,9 @@ fn draw_hero(
                 );
             }
         }
+        if y < content_bottom {
+            draw_mini_viz(canvas, app, content_x + 2, y, content_w.saturating_sub(2));
+        }
     } else {
         if y < content_bottom {
             canvas.put(
@@ -318,7 +339,22 @@ fn draw_art(canvas: &mut Canvas, app: &App, x: usize, y: usize, width: usize, he
             canvas.put(x + column, y + row, "█", Style::new(color, background));
         }
     }
+    // 一圈深色内框把封面嵌进卡片里，右上下角再撒两颗星屑喵~
     if !app.transparent && height >= 3 && width >= 5 {
+        let rim = mix(from, mantle(), 0.55);
+        canvas.border(x, y, width, height, "", Style::new(rim, mantle()));
+        canvas.put(
+            x + width - 2,
+            y,
+            "✦",
+            Style::new(mix(to, txt(), 0.5), mantle()),
+        );
+        canvas.put(
+            x + 1,
+            y + height - 1,
+            "·",
+            Style::new(mix(from, txt(), 0.5), mantle()),
+        );
         let color = mix(from, to, 0.5);
         let icon = if playing { NOTE } else { PAW };
         canvas.put(
@@ -327,6 +363,22 @@ fn draw_art(canvas: &mut Canvas, app: &App, x: usize, y: usize, width: usize, he
             icon,
             Style::new(ink_on(color), color).bold(),
         );
+    }
+}
+
+/// 一行迷你频谱，让首页跟着音乐呼吸喵~
+fn draw_mini_viz(canvas: &mut Canvas, app: &App, x: usize, y: usize, width: usize) {
+    let bars = width.min(32);
+    if bars < 8 {
+        return;
+    }
+    let levels = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+    for index in 0..bars {
+        let band = index * crate::viz::BANDS / bars;
+        let level = app.viz[band].clamp(0.0, 1.0);
+        let step = ((level * 7.0).round() as usize).min(7);
+        let color = mix(rainbow(index as f64 / bars as f64), pink(), 0.3);
+        canvas.put(x + index, y, levels[step], Style::new(color, mantle()));
     }
 }
 
@@ -478,11 +530,31 @@ fn draw_stats(
     let inner_x = x + 2;
     let inner_w = width.saturating_sub(4);
     let stats = [
-        ("曲库", format!("{} 首", app.tracks.len()), lavender()),
-        ("收藏", format!("{} 首", app.cfg.favorites.len()), maroon()),
-        ("最近", format!("{} 首", app.cache.recent.len()), peach()),
-        ("文件夹", format!("{} 个", app.total_folders()), yellow()),
-        ("收听", short_duration(app.cache.total_seconds), pink()),
+        (LIST, "曲库", format!("{} 首", app.tracks.len()), lavender()),
+        (
+            HEART,
+            "收藏",
+            format!("{} 首", app.cfg.favorites.len()),
+            maroon(),
+        ),
+        (
+            CLOCK,
+            "最近",
+            format!("{} 首", app.cache.recent.len()),
+            peach(),
+        ),
+        (
+            FOLDER,
+            "文件夹",
+            format!("{} 个", app.total_folders()),
+            yellow(),
+        ),
+        (
+            NOTE,
+            "收听",
+            short_duration(app.cache.total_seconds),
+            pink(),
+        ),
     ];
     let columns = if inner_w >= 76 {
         5
@@ -495,28 +567,49 @@ fn draw_stats(
     if column_w == 0 {
         return;
     }
-    for (index, (label, value, color)) in stats.iter().take(columns).enumerate() {
+    for (index, (icon, label, value, color)) in stats.iter().take(columns).enumerate() {
         let sx = inner_x + index * column_w;
         if index > 0 {
             for row in top + 1..top + height - 1 {
-                canvas.put(sx - 1, row, "│", Style::new(surface0(), mantle()));
+                let ratio = (row - top) as f64 / height.max(1) as f64;
+                canvas.put(
+                    sx - 1,
+                    row,
+                    "│",
+                    Style::new(mix(surface0(), mauve(), ratio * 0.55), mantle()),
+                );
             }
         }
         let content_x = sx + usize::from(index > 0);
         let content_w = column_w.saturating_sub(usize::from(index > 0));
         if height >= 4 {
-            canvas.put(content_x, top + 1, label, Style::new(overlay0(), mantle()));
             canvas.put(
                 content_x,
+                top + 1,
+                icon,
+                Style::new(*color, mantle()).bold(),
+            );
+            canvas.put(
+                content_x + 2,
+                top + 1,
+                &truncate(label, content_w.saturating_sub(3)),
+                Style::new(overlay0(), mantle()),
+            );
+            canvas.put(content_x, top + 2, "▎", Style::new(*color, mantle()));
+            canvas.put(
+                content_x + 2,
                 top + 2,
-                &truncate(value, content_w.saturating_sub(2)),
+                &truncate(value, content_w.saturating_sub(3)),
                 Style::new(*color, mantle()).bold(),
             );
         } else {
             canvas.put(
                 content_x,
                 top + 1,
-                &truncate(&format!("{label} {value}"), content_w.saturating_sub(1)),
+                &truncate(
+                    &format!("{icon} {label} {value}"),
+                    content_w.saturating_sub(1),
+                ),
                 Style::new(*color, mantle()),
             );
         }
@@ -579,6 +672,14 @@ fn panel(
     let label = format!(" {title} ");
     let label = truncate(&label, width.saturating_sub(4));
     canvas.put(x + 2, top, &label, Style::new(color, mantle()).bold());
+    if width >= 22 {
+        canvas.put(
+            x + width - 3,
+            top,
+            "✦",
+            Style::new(mix(color, pink(), 0.35), mantle()),
+        );
+    }
     if let Some(hit) = hit {
         hits.push((hit, Rect::new(x + 2, top, text_width(&label), 1)));
     }
@@ -652,11 +753,25 @@ fn draw_recent_panel(
             },
             Style::new(if active { pink() } else { mauve() }, background),
         );
+        let playing = app.current_path().as_deref() == Some(track.path.as_path());
+        let marker = if playing {
+            PLAY.to_string()
+        } else {
+            format!("{:>2}", index + 1)
+        };
         canvas.put(
             inner_x + 1,
             y,
-            &format!("{:>2}", index + 1),
-            Style::new(if active { pink() } else { accent(index) }, background).bold(),
+            &marker,
+            Style::new(
+                if playing || active {
+                    pink()
+                } else {
+                    accent(index)
+                },
+                background,
+            )
+            .bold(),
         );
         let duration = library::track_duration(track.meta.duration);
         let duration_w = if inner_w >= 20 {
