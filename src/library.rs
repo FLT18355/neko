@@ -86,10 +86,14 @@ impl Index {
     }
 }
 
+pub(crate) fn is_audio_ext(ext: &str) -> bool {
+    AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
+}
+
 pub fn is_audio(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .map(|ext| AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+        .map(is_audio_ext)
         .unwrap_or(false)
 }
 

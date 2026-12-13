@@ -628,10 +628,14 @@ pub fn draw_modal(
     hover: Option<Hit>,
     hits: &mut Vec<(Hit, Rect)>,
 ) {
-    // 设置页整屏绘制，不需要压暗，也不用跟着滑出动画多留几帧喵~
-    if modal == Modal::Settings {
-        if app.modal == Some(Modal::Settings) {
-            draw_settings(canvas, app, hover, hits);
+    // 设置 / 浏览整屏绘制，不需要压暗，也不用跟着滑出动画多留几帧喵~
+    if matches!(modal, Modal::Settings | Modal::Browse) {
+        if app.modal == Some(modal) {
+            match modal {
+                Modal::Settings => draw_settings(canvas, app, hover, hits),
+                Modal::Browse => draw_browse(canvas, app, hover, hits),
+                _ => {}
+            }
         }
         return;
     }
@@ -673,7 +677,7 @@ pub fn draw_modal(
         Modal::Equalizer => draw_equalizer(canvas, app, hover, hits),
         Modal::AudioDevice => draw_devices(canvas, app, hover, hits),
         Modal::Keybindings => draw_keybindings(canvas, app, hover, hits),
-        Modal::Browse => draw_browse(canvas, app, hover, hits),
+        Modal::Browse => {}
         Modal::AddMusic => draw_input(
             canvas,
             app,
@@ -1706,45 +1710,132 @@ fn draw_dirs(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<
 }
 
 fn draw_browse(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<(Hit, Rect)>) {
-    let width = 66;
-    let height = canvas.height().saturating_sub(6).clamp(10, 26);
-    let (x, y, width, height) = frame(canvas, width, height, "浏览曲库", hits);
+    let width = canvas.width();
+    let height = canvas.height();
+    canvas.fill(0, 0, width, height, Style::new(txt(), base()));
+    hits.push((Hit::ModalPanel, Rect::new(0, 0, width, height)));
 
+    canvas.fill(0, 0, width, 1, Style::new(txt(), crust()));
+    canvas.put(
+        2,
+        0,
+        &format!("{LIST} 浏览曲库"),
+        Style::new(pink(), crust()).bold(),
+    );
+    canvas.put(17, 0, "│", Style::new(surface1(), crust()));
+    canvas.put(
+        19,
+        0,
+        "按专辑 / 歌手 / 流派翻曲库，Enter 打开",
+        Style::new(overlay0(), crust()),
+    );
+    for column in 0..width {
+        let ratio = column as f64 / width.max(1) as f64;
+        canvas.put(
+            column,
+            1,
+            "─",
+            Style::new(mix(pink(), lavender(), ratio * 0.75), base()),
+        );
+    }
+
+    let transparent = app.transparent;
+    let tint = match app.browse.as_str() {
+        "artist" => lavender(),
+        "genre" => peach(),
+        _ => pink(),
+    };
     let tabs = [("专辑", "album"), ("歌手", "artist"), ("流派", "genre")];
-    let mut tab_x = x + 2;
+    let mut tab_x = 3;
     for (index, (label, kind)) in tabs.into_iter().enumerate() {
         let active = app.browse == kind;
         let hovered = hover == Some(Hit::BrowseTab(index));
-        let style = if active {
-            Style::new(ink_on(pink()), pink()).bold()
-        } else if hovered {
-            Style::new(selected_fg(), surface0()).bold()
-        } else {
-            Style::new(sub1(), mantle())
-        };
         let text = format!(" {label} ");
-        canvas.put(tab_x, y + 1, &text, style);
+        let style = if active && !transparent {
+            Style::new(ink_on(tint), tint).bold()
+        } else if active {
+            Style::new(tint, mantle()).bold()
+        } else if hovered && !transparent {
+            Style::new(selected_fg(), surface0()).bold()
+        } else if hovered {
+            Style::new(selected_fg(), mantle()).bold()
+        } else if transparent {
+            Style::new(sub1(), mantle())
+        } else {
+            Style::new(sub1(), surface0())
+        };
+        canvas.put(tab_x, 2, &text, style);
         hits.push((
             Hit::BrowseTab(index),
-            Rect::new(tab_x, y + 1, text_width(&text), 1),
+            Rect::new(tab_x, 2, text_width(&text), 1),
         ));
-        tab_x += text_width(&text) + 1;
+        tab_x += text_width(&text) + 2;
     }
+    let total = format!("{} 组", app.browse_groups.len());
     canvas.put(
-        x + width - 12,
-        y + 1,
-        &format!("{} 项", app.browse_groups.len()),
-        Style::new(overlay0(), mantle()),
+        width.saturating_sub(text_width(&total) + 3),
+        2,
+        &total,
+        Style::new(overlay0(), base()),
     );
 
-    let rows = height.saturating_sub(5);
-    if app.browse_groups.is_empty() {
+    let top = 4;
+    let footer_y = height.saturating_sub(1);
+    let panel_h = footer_y.saturating_sub(top);
+    if panel_h < 3 {
+        return;
+    }
+    let panel_x = 2;
+    let panel_w = width.saturating_sub(4);
+    canvas.fill(panel_x, top, panel_w, panel_h, Style::new(txt(), mantle()));
+    canvas.border(
+        panel_x,
+        top,
+        panel_w,
+        panel_h,
+        "",
+        Style::new(surface1(), mantle()),
+    );
+    let kind_label = match app.browse.as_str() {
+        "artist" => "歌手",
+        "genre" => "流派",
+        _ => "专辑",
+    };
+    canvas.put(
+        panel_x + 2,
+        top,
+        &format!(" {kind_label} "),
+        Style::new(tint, mantle()).bold(),
+    );
+    if !app.browse_groups.is_empty() {
+        let position = format!("{}/{}", app.browse_selected + 1, app.browse_groups.len());
         canvas.put(
-            x + 2,
-            y + 3,
-            "曲库是空的喵，按 o 换个目录",
+            panel_x + panel_w.saturating_sub(text_width(&position) + 3),
+            top,
+            &position,
             Style::new(overlay0(), mantle()),
         );
+    }
+
+    let list_top = top + 1;
+    let rows = panel_h.saturating_sub(2);
+    let inner_x = panel_x + 2;
+    let inner_w = panel_w.saturating_sub(4);
+    if app.browse_groups.is_empty() {
+        let art = ["   /\\_/\\   ", "  ( o.o )  ", "   > ^ <   "];
+        let block = art.len() + 2;
+        let start = list_top + rows.saturating_sub(block) / 2;
+        if rows >= block {
+            draw_cat(canvas, panel_x, start, panel_w, &art, mantle());
+            let hint = "曲库是空的喵，按 o 换个目录";
+            let hint_x = inner_x + inner_w.saturating_sub(text_width(hint)) / 2;
+            canvas.put(
+                hint_x,
+                start + art.len() + 1,
+                hint,
+                Style::new(overlay0(), mantle()),
+            );
+        }
     } else {
         let offset = app
             .browse_selected
@@ -1754,65 +1845,115 @@ fn draw_browse(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Ve
             let index = offset + row;
             let selected = index == app.browse_selected;
             let row_hover = hover == Some(Hit::ModalRow(index));
-            let row_y = y + 3 + row;
-            let background = if selected {
-                surface1()
+            let row_y = list_top + row;
+            let background = if transparent {
+                mantle()
+            } else if selected {
+                mix(surface0(), tint, 0.22)
             } else if row_hover {
                 mix(mantle(), surface0(), 0.55)
+            } else if index % 2 == 0 {
+                mix(mantle(), surface0(), 0.22)
             } else {
                 mantle()
             };
-            if selected || row_hover {
-                canvas.fill(x + 1, row_y, width - 2, 1, Style::new(txt(), background));
+            if !transparent && (selected || row_hover || index % 2 == 0) {
+                canvas.fill(inner_x, row_y, inner_w, 1, Style::new(txt(), background));
             }
+            hits.push((Hit::ModalRow(index), Rect::new(inner_x, row_y, inner_w, 1)));
             canvas.put(
-                x + 2,
+                inner_x,
                 row_y,
+                if selected {
+                    "▌"
+                } else if row_hover {
+                    "▏"
+                } else {
+                    " "
+                },
+                Style::new(if selected { tint } else { mauve() }, background),
+            );
+            canvas.put(
+                inner_x + 2,
+                row_y,
+                &format!("{:>3}", index + 1),
+                Style::new(if selected { tint } else { accent(index) }, background).bold(),
+            );
+            let info = truncate(
                 &format!(
-                    "{:>3}  {}",
-                    index + 1,
-                    truncate(&group.label, width.saturating_sub(22))
+                    "{} 首 · {}",
+                    group.count,
+                    library::duration_text(group.duration)
                 ),
-                if selected || row_hover {
-                    Style::new(pink(), background).bold()
+                inner_w / 2,
+            );
+            let info_w = text_width(&info);
+            let label_w = inner_w.saturating_sub(6 + info_w + 2);
+            canvas.put(
+                inner_x + 6,
+                row_y,
+                &truncate(&group.label, label_w),
+                if selected {
+                    Style::new(tint, background).bold()
+                } else if row_hover {
+                    Style::new(selected_fg(), background).bold()
                 } else {
                     Style::new(txt(), background)
                 },
             );
             canvas.put(
-                x + width - 18,
+                inner_x + inner_w - info_w,
                 row_y,
-                &format!(
-                    "{} 首 {}",
-                    group.count,
-                    library::duration_text(group.duration)
+                &info,
+                Style::new(
+                    if selected { selected_fg() } else { overlay0() },
+                    background,
                 ),
-                Style::new(overlay0(), background),
             );
-            hits.push((Hit::ModalRow(index), Rect::new(x + 1, row_y, width - 2, 1)));
         }
     }
 
-    let limit = x + width - 2;
-    let mut button_x = x + 2;
-    button_x = modal_button(
-        canvas,
-        button_x,
-        y + height - 2,
-        limit,
-        ModalButton::Open,
-        hover,
-        hits,
+    canvas.fill(0, footer_y, width, 1, Style::new(txt(), crust()));
+    canvas.put(
+        2,
+        footer_y,
+        "↑/↓ 选择 · ←/→ 换类型 · Esc 返回",
+        Style::new(overlay0(), crust()),
     );
-    let _ = modal_button(
-        canvas,
-        button_x,
-        y + height - 2,
-        limit,
-        ModalButton::Close,
-        hover,
-        hits,
-    );
+    let buttons = [
+        (ModalButton::Open, "打开 Enter"),
+        (ModalButton::Close, "关闭 Esc"),
+    ];
+    let buttons_w = buttons
+        .iter()
+        .map(|(_, label)| text_width(label) + 2)
+        .sum::<usize>()
+        + buttons.len()
+        - 1;
+    let mut button_x = width.saturating_sub(2 + buttons_w);
+    if button_x > 36 {
+        for (button, label) in buttons {
+            let text = format!(" {label} ");
+            let active = hover == Some(Hit::ModalButton(button));
+            let style = if transparent {
+                if active {
+                    Style::new(pink(), mantle()).bold()
+                } else {
+                    Style::new(sub1(), mantle())
+                }
+            } else if active {
+                Style::new(pink(), surface1()).bold()
+            } else {
+                Style::new(sub1(), surface0())
+            };
+            canvas.put(button_x, footer_y, &text, style);
+            hits.push((
+                Hit::ModalButton(button),
+                Rect::new(button_x, footer_y, text_width(&text), 1),
+            ));
+            button_x += text_width(&text) + 1;
+        }
+    }
 }
 
 fn draw_equalizer(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<(Hit, Rect)>) {

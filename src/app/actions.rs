@@ -1852,29 +1852,68 @@ impl App {
             return;
         };
         let old = track.path;
+        let Some(parent) = old.parent().map(Path::to_path_buf) else {
+            self.notify("读不出所在文件夹喵");
+            return;
+        };
         let ext = old.extension().map(|ext| ext.to_string_lossy().to_string());
         let mut stem = raw;
-        if let Some(ext) = &ext {
-            let suffix = format!(".{ext}");
-            if stem.len() > suffix.len() && stem.to_lowercase().ends_with(&suffix.to_lowercase()) {
-                stem.truncate(stem.len() - suffix.len());
-            }
+        // 用户可能把扩展名也打进来，先剥掉，避免出现 `歌.flac.mp3` 喵~
+        if let Some((base, typed)) = split_file_extension(&stem)
+            && library::is_audio_ext(typed)
+        {
+            stem = base.to_string();
         }
-        if stem.is_empty() || stem.contains(['/', '\\']) {
+        stem = stem.trim_end_matches([' ', '.']).to_string();
+        if stem.is_empty() {
+            self.notify("名字不能为空喵");
+            return;
+        }
+        if stem.contains(['/', '\\']) || stem.contains('\0') {
             self.notify("名字里不能有斜杠喵");
+            return;
+        }
+        if stem.chars().all(|ch| ch == '.' || ch.is_whitespace()) {
+            self.notify("这个名字不能用喵");
+            return;
+        }
+        // 曲库扫描会跳过隐藏文件，点开头的名字会让歌直接从列表里消失喵~
+        if stem.starts_with('.') {
+            self.notify("名字不能以点开头喵");
+            return;
+        }
+        if cfg!(windows)
+            && stem
+                .chars()
+                .any(|ch| matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+        {
+            self.notify("Windows 文件名里不能有 < > : \" | ? * 喵");
             return;
         }
         let file_name = match &ext {
             Some(ext) => format!("{stem}.{ext}"),
             None => stem.clone(),
         };
-        let target = old.with_file_name(file_name);
+        let target = parent.join(file_name);
         if target == old {
             self.close_modal();
             self.notify("名字没有变喵");
             return;
         }
-        if target.exists() {
+        // 只有大小写不同且指向同一个文件时才允许覆盖，避免误删同名文件喵~
+        let case_only =
+            old.file_name()
+                .zip(target.file_name())
+                .is_some_and(|(old_name, target_name)| {
+                    old_name.to_string_lossy().to_lowercase()
+                        == target_name.to_string_lossy().to_lowercase()
+                });
+        let same_file = case_only
+            && match (fs::canonicalize(&old), fs::canonicalize(&target)) {
+                (Ok(old_path), Ok(target_path)) => old_path == target_path,
+                _ => false,
+            };
+        if target.exists() && !same_file {
             self.notify("同名文件已经存在喵");
             return;
         }
@@ -1885,11 +1924,22 @@ impl App {
         let tag_error = library::write_title(&target, &stem).err();
         self.remap_path(&old, &target);
         self.rescan();
+        self.select_path(&target);
+        self.pulse_list(self.selected);
         self.close_modal();
         if let Some(err) = tag_error {
             self.notify(format!("已改文件名 · 标签写入失败：{err}"));
         } else {
             self.notify(format!("已重命名 · {stem}"));
+        }
+    }
+
+    /// 重扫以后把选中项落回刚改名的文件喵~
+    fn select_path(&mut self, path: &Path) {
+        if let Some(index) = self.tracks.iter().position(|track| track.path == path)
+            && let Some(position) = self.visible.iter().position(|&visible| visible == index)
+        {
+            self.select_visible(position);
         }
     }
 
@@ -2603,6 +2653,12 @@ fn copy_audio_tree(source: &Path, dir: &Path) -> Result<usize, String> {
     } else {
         Ok(count)
     }
+}
+
+/// 拆出最后一个扩展名；开头是点或点结尾的隐藏文件不算喵~
+fn split_file_extension(name: &str) -> Option<(&str, &str)> {
+    let dot = name.rfind('.')?;
+    (dot > 0 && dot + 1 < name.len()).then(|| (&name[..dot], &name[dot + 1..]))
 }
 
 #[cfg(test)]

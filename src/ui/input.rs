@@ -225,6 +225,8 @@ fn handle_modal(app: &mut App, key: KeyEvent) {
             KeyCode::End => {
                 app.browse_selected = app.browse_groups.len().saturating_sub(1);
             }
+            KeyCode::PageUp => app.browse_move(-10),
+            KeyCode::PageDown => app.browse_move(10),
             _ => {}
         },
         Modal::AudioDevice => match key.code {

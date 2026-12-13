@@ -299,7 +299,7 @@ fn add_cookies(command: &mut Command, cookies: Option<&Path>) {
     }
 }
 
-/// 后台跑 `bilisearch`，返回候选列表。
+/// 后台搜 B 站，返回候选列表。
 pub fn spawn_search(
     ytdlp: String,
     cookies: Option<PathBuf>,
@@ -320,10 +320,206 @@ fn search(
     limit: usize,
     query: &str,
 ) -> Result<Vec<Candidate>, String> {
-    let target = format!("bilisearch{}:{}", limit.clamp(1, 50), query.trim());
+    let limit = limit.clamp(1, 50);
+    let query = query.trim();
+    // 优先直接问 B 站接口，一次拿到标题 / UP 主 / 时长；失败再退回 yt-dlp 喵~
+    match search_api(limit, query, cookies) {
+        Ok(list) => Ok(list),
+        Err(api_error) => search_ytdlp(ytdlp, cookies, limit, query)
+            .map_err(|ytdlp_error| format!("{api_error}；{ytdlp_error}")),
+    }
+}
+
+/// 走 B 站搜索接口。yt-dlp 的 `--flat-playlist` 会丢掉标题，不能直接拿来列候选喵~
+fn search_api(limit: usize, query: &str, cookies: Option<&Path>) -> Result<Vec<Candidate>, String> {
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-sG",
+        "--compressed",
+        "--max-time",
+        "20",
+        "--connect-timeout",
+        "10",
+    ])
+    .arg("-A")
+    .arg("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+    .arg("-H")
+    .arg("Referer: https://search.bilibili.com/");
+    if let Some(path) = cookies {
+        cmd.arg("-b").arg(path);
+    }
+    let output = cmd
+        .arg("-b")
+        .arg(format!("buvid3={}infoc", buvid()))
+        .arg("--data-urlencode")
+        .arg("search_type=video")
+        .arg("--data-urlencode")
+        .arg(format!("keyword={query}"))
+        .arg("--data-urlencode")
+        .arg("page=1")
+        .arg("--data-urlencode")
+        .arg(format!("page_size={limit}"))
+        .arg("https://api.bilibili.com/x/web-interface/search/type")
+        .output()
+        .map_err(|err| format!("调用 curl 搜索失败：{err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "B 站搜索请求失败（curl {}）",
+            output.status.code().unwrap_or(-1)
+        ));
+    }
+    parse_bili_search_json(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// 生成一个进程内复用的 buvid3，B 站接口没有它会返回风控页喵~
+fn buvid() -> &'static str {
+    static BUVID: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let mut state = nanos ^ ((std::process::id() as u128) << 64);
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let a = next() as u32;
+        let b = (next() >> 16) as u16;
+        let c = (next() >> 8) as u16 & 0x0fff;
+        let d = (next() >> 4) as u16 & 0x0fff;
+        let e = next() as u64 & 0xffff_ffff_ffff;
+        format!("{a:08x}-{b:04x}-4{c:03x}-a{d:03x}-{e:012x}")
+    });
+    BUVID.as_str()
+}
+
+pub(crate) fn parse_bili_search_json(text: &str) -> Result<Vec<Candidate>, String> {
+    let root: Value =
+        serde_json::from_str(text).map_err(|err| format!("解析 B 站搜索失败：{err}"))?;
+    let code = root.get("code").and_then(Value::as_i64).unwrap_or(-1);
+    if code != 0 {
+        let message = root
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("接口被风控");
+        return Err(format!("B 站搜索失败：{message}"));
+    }
+    let items = root
+        .pointer("/data/result")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for item in items {
+        let bvid = item
+            .get("bvid")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let id = if !bvid.is_empty() {
+            bvid.to_string()
+        } else if let Some(aid) = item.get("aid").and_then(Value::as_i64) {
+            format!("av{aid}")
+        } else {
+            continue;
+        };
+        let title = clean_title(
+            item.get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        );
+        if title.is_empty() {
+            continue;
+        }
+        let uploader = clean_title(
+            item.get("author")
+                .and_then(Value::as_str)
+                .unwrap_or("未知 UP 主"),
+        );
+        let uploader = if uploader.is_empty() {
+            "未知 UP 主".to_string()
+        } else {
+            uploader
+        };
+        let url = if !bvid.is_empty() {
+            format!("https://www.bilibili.com/video/{bvid}")
+        } else {
+            item.get("arcurl")
+                .and_then(Value::as_str)
+                .map(|url| url.replacen("http://", "https://", 1))
+                .unwrap_or_else(|| format!("https://www.bilibili.com/video/{id}"))
+        };
+        out.push(Candidate {
+            id,
+            title,
+            uploader,
+            duration: parse_duration_value(item.get("duration")),
+            url,
+        });
+    }
+    if out.is_empty() {
+        return Err("没有搜到结果喵，换个关键词或检查 cookies".into());
+    }
+    Ok(out)
+}
+
+/// 去掉搜索结果里的 `<em>` 高亮和常见 HTML 实体喵~
+fn clean_title(raw: &str) -> String {
+    let mut text = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => text.push(ch),
+            _ => {}
+        }
+    }
+    text.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ")
+        .trim()
+        .to_string()
+}
+
+fn parse_duration_value(value: Option<&Value>) -> f64 {
+    match value {
+        Some(Value::Number(number)) => number.as_f64().unwrap_or(0.0),
+        Some(Value::String(text)) => {
+            if let Ok(seconds) = text.parse::<f64>() {
+                return seconds;
+            }
+            let mut total = 0.0;
+            let mut seen = false;
+            for part in text.split(':') {
+                if let Ok(value) = part.trim().parse::<f64>() {
+                    total = total * 60.0 + value;
+                    seen = true;
+                }
+            }
+            if seen { total } else { 0.0 }
+        }
+        _ => 0.0,
+    }
+}
+
+/// 兜底：不用 `--flat-playlist`，逐条解析出标题；部分条目失败时仍保留可用结果喵~
+fn search_ytdlp(
+    ytdlp: &str,
+    cookies: Option<&Path>,
+    limit: usize,
+    query: &str,
+) -> Result<Vec<Candidate>, String> {
+    let target = format!("bilisearch{limit}:{query}");
     let mut cmd = command(ytdlp);
-    cmd.arg("--flat-playlist")
-        .arg("-J")
+    cmd.arg("-J")
+        .arg("--ignore-errors")
         .arg("--no-warnings")
         .arg("--socket-timeout")
         .arg("15")
@@ -334,16 +530,20 @@ fn search(
     let output = cmd
         .output()
         .map_err(|err| format!("启动 yt-dlp 失败：{err}（设置里可以改路径）"))?;
-    if !output.status.success() {
-        let message = String::from_utf8_lossy(&output.stderr);
-        let line = message
-            .lines()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or("yt-dlp 搜索失败");
-        return Err(format!("搜索失败喵：{line}"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if let Ok(list) = parse_search_json(&stdout) {
+        return Ok(list);
     }
-    parse_search_json(&String::from_utf8_lossy(&output.stdout))
+    if output.status.success() {
+        return parse_search_json(&stdout);
+    }
+    let message = String::from_utf8_lossy(&output.stderr);
+    let line = message
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("yt-dlp 搜索失败");
+    Err(format!("备用搜索失败喵：{line}"))
 }
 
 /// 先用 `-J` 拿格式列表，等价于 `yt-dlp -F` 的结构化版本。
