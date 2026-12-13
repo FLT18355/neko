@@ -39,22 +39,59 @@ fn handle_modal(app: &mut App, key: KeyEvent) {
     if modal == Modal::Settings {
         match key.code {
             KeyCode::Esc => app.close_modal(),
-            KeyCode::Up | KeyCode::Char('k') => app.move_setting(-1),
-            KeyCode::Down | KeyCode::Char('j') => app.move_setting(1),
+            KeyCode::Tab | KeyCode::BackTab => app.toggle_settings_focus(),
+            KeyCode::Up | KeyCode::Char('k') => {
+                if app.settings_focus_left {
+                    app.move_category(-1);
+                } else {
+                    app.move_setting(-1);
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if app.settings_focus_left {
+                    app.move_category(1);
+                } else {
+                    app.move_setting(1);
+                }
+            }
             KeyCode::Left | KeyCode::Char('h') => {
-                let index = app.setting_selected;
-                app.adjust_setting(index, -1);
+                if app.settings_focus_left {
+                    app.move_category(-1);
+                } else {
+                    let index = app.setting_selected;
+                    app.adjust_setting(index, -1);
+                }
             }
             KeyCode::Right | KeyCode::Char('l') => {
-                let index = app.setting_selected;
-                app.adjust_setting(index, 1);
+                if app.settings_focus_left {
+                    app.move_category(1);
+                } else {
+                    let index = app.setting_selected;
+                    app.adjust_setting(index, 1);
+                }
             }
             KeyCode::Enter => {
-                let index = app.setting_selected;
-                app.activate_setting(index);
+                if app.settings_focus_left {
+                    app.focus_settings_pane();
+                } else {
+                    let index = app.setting_selected;
+                    app.activate_setting(index);
+                }
             }
-            KeyCode::Home => app.setting_selected = 0,
-            KeyCode::End => app.setting_selected = app.settings_rows().len().saturating_sub(1),
+            KeyCode::Home => {
+                if app.settings_focus_left {
+                    app.select_category_edge(false);
+                } else {
+                    app.select_setting_edge(false);
+                }
+            }
+            KeyCode::End => {
+                if app.settings_focus_left {
+                    app.select_category_edge(true);
+                } else {
+                    app.select_setting_edge(true);
+                }
+            }
             _ => {}
         }
         return;

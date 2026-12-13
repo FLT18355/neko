@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{App, Modal, SETTING_PULSE, TRACK_MENU};
+use crate::app::{App, Modal, SETTING_GROUPS, TRACK_MENU};
 use crate::keymap::ACTIONS;
 use crate::library;
 
@@ -49,11 +49,7 @@ pub fn draw_full_lyrics(
     let Some(path) = state.path.as_ref() else {
         let art = ["   /\\_/\\   ", "  ( o.o )  ", "   > ^ <   "];
         let start = height.saturating_sub(art.len() + 4) / 2;
-        for (row, line) in art.iter().enumerate() {
-            let text = line.trim_end();
-            let x = (width.saturating_sub(text_width(text))) / 2;
-            canvas.put(x, start + row, text, Style::new(accent(row), base()).bold());
-        }
+        draw_cat(canvas, 0, start, width, &art, base());
         canvas.centered(
             start + art.len() + 1,
             "没有正在播放的曲目喵",
@@ -632,6 +628,13 @@ pub fn draw_modal(
     hover: Option<Hit>,
     hits: &mut Vec<(Hit, Rect)>,
 ) {
+    // 设置页整屏绘制，不需要压暗，也不用跟着滑出动画多留几帧喵~
+    if modal == Modal::Settings {
+        if app.modal == Some(Modal::Settings) {
+            draw_settings(canvas, app, hover, hits);
+        }
+        return;
+    }
     // 弹窗后面压暗，让面板浮起来；透明模式跳过。
     canvas.dim(0.34);
     match modal {
@@ -666,7 +669,7 @@ pub fn draw_modal(
             hover,
             hits,
         ),
-        Modal::Settings => draw_settings(canvas, app, hover, hits),
+        Modal::Settings => {}
         Modal::Equalizer => draw_equalizer(canvas, app, hover, hits),
         Modal::AudioDevice => draw_devices(canvas, app, hover, hits),
         Modal::Keybindings => draw_keybindings(canvas, app, hover, hits),
@@ -2280,62 +2283,291 @@ fn draw_keybindings(
     );
 }
 
+fn setting_icon(index: usize) -> (&'static str, Rgb) {
+    match index {
+        0 => (NOTE, pink()),
+        1 => (VOL, lavender()),
+        2 => (PAW, mauve()),
+        3 => (FOLDER, peach()),
+        4 => (POWER, yellow()),
+        5 => (SEARCH, lavender()),
+        _ => (GEAR, sub0()),
+    }
+}
+
 fn draw_settings(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<(Hit, Rect)>) {
-    let rows = app.settings_rows();
-    let width = 78;
-    let height = (rows.len() + 5)
-        .min(canvas.height().saturating_sub(2))
-        .max(5);
-    let (x, y, width, height) = frame(canvas, width, height, "设置", hits);
-    let visible = height.saturating_sub(4);
-    let offset = app
-        .setting_selected
-        .saturating_sub(visible / 2)
-        .min(rows.len().saturating_sub(visible));
-    for (index, (label, value)) in rows.iter().enumerate().skip(offset).take(visible) {
-        let row_y = y + 2 + (index - offset);
-        let selected = app.setting_selected == index;
-        let row_hover = hover == Some(Hit::SettingRow(index));
-        let pulse = app
-            .setting_pulse
-            .filter(|(pulse_index, _)| *pulse_index == index)
-            .map(|(_, at)| {
-                1.0 - (at.elapsed().as_secs_f32() / SETTING_PULSE.as_secs_f32()).min(1.0)
-            })
-            .unwrap_or(0.0);
-        let background = if selected {
-            mix(surface1(), accent(index), pulse as f64 * 0.35)
+    let width = canvas.width();
+    let height = canvas.height();
+    canvas.fill(0, 0, width, height, Style::new(txt(), base()));
+    hits.push((Hit::ModalPanel, Rect::new(0, 0, width, height)));
+
+    // 顶栏和底栏给全屏窗户一个像 GUI 的边框喵~
+    canvas.fill(0, 0, width, 1, Style::new(txt(), crust()));
+    canvas.put(
+        2,
+        0,
+        &format!("{GEAR} neko 设置"),
+        Style::new(pink(), crust()).bold(),
+    );
+    canvas.put(17, 0, "│", Style::new(surface1(), crust()));
+    canvas.put(
+        19,
+        0,
+        "Tab 切换左右 · Esc 返回",
+        Style::new(overlay0(), crust()),
+    );
+    for column in 0..width {
+        let ratio = column as f64 / width.max(1) as f64;
+        canvas.put(
+            column,
+            1,
+            "─",
+            Style::new(mix(pink(), lavender(), ratio * 0.75), base()),
+        );
+    }
+
+    let footer_y = height.saturating_sub(1);
+    canvas.fill(0, footer_y, width, 1, Style::new(txt(), crust()));
+    let hint = if app.settings_focus_left {
+        "↑/↓ 选分类 · Enter/Tab 进入设置 · Esc 关闭"
+    } else {
+        "↑/↓ 选设置 · ←/→ 调整 · Enter 修改 · Tab 回分类 · Esc 关闭"
+    };
+    canvas.put(2, footer_y, hint, Style::new(overlay0(), crust()));
+
+    let top = 2;
+    let bottom = footer_y;
+    let panel_h = bottom.saturating_sub(top);
+    if panel_h < 3 {
+        return;
+    }
+    let side_w = (width / 4)
+        .clamp(20, 28)
+        .min(width.saturating_sub(40))
+        .max(16);
+    let side_x = 2;
+    let right_x = side_x + side_w + 1;
+    let right_w = width.saturating_sub(right_x + 2);
+    if right_w < 16 {
+        return;
+    }
+
+    // 左栏：分类列表喵~
+    let side_border = if app.settings_focus_left {
+        pink()
+    } else {
+        surface1()
+    };
+    canvas.fill(side_x, top, side_w, panel_h, Style::new(txt(), mantle()));
+    canvas.border(
+        side_x,
+        top,
+        side_w,
+        panel_h,
+        "",
+        Style::new(side_border, mantle()),
+    );
+    canvas.put(
+        side_x + 2,
+        top,
+        &truncate(" 分类 ", side_w.saturating_sub(4)),
+        Style::new(
+            if app.settings_focus_left {
+                pink()
+            } else {
+                sub1()
+            },
+            mantle(),
+        )
+        .bold(),
+    );
+    let side_rows = panel_h.saturating_sub(2);
+    for (index, (label, rows)) in SETTING_GROUPS.iter().enumerate().take(side_rows) {
+        let row_y = top + 1 + index;
+        let selected = app.setting_category == index;
+        let row_hover = hover == Some(Hit::SettingTab(index));
+        let background = if selected && app.settings_focus_left {
+            mix(mantle(), surface0(), 0.9)
+        } else if selected {
+            mix(mantle(), surface0(), 0.55)
         } else if row_hover {
-            surface0()
-        } else if pulse > 0.0 {
-            mix(mantle(), surface0(), pulse as f64)
+            mix(mantle(), surface0(), 0.6)
         } else {
             mantle()
         };
-        if selected || row_hover || pulse > 0.0 {
-            canvas.fill(x + 1, row_y, width - 2, 1, Style::new(txt(), background));
+        if selected || row_hover {
+            canvas.fill(
+                side_x + 1,
+                row_y,
+                side_w - 2,
+                1,
+                Style::new(txt(), background),
+            );
+        }
+        let (icon, color) = setting_icon(index);
+        let active = selected || row_hover;
+        canvas.put(
+            side_x + 1,
+            row_y,
+            if selected { "▌" } else { " " },
+            Style::new(
+                if selected && app.settings_focus_left {
+                    pink()
+                } else {
+                    mauve()
+                },
+                background,
+            ),
+        );
+        canvas.put(
+            side_x + 3,
+            row_y,
+            icon,
+            Style::new(
+                if active {
+                    color
+                } else {
+                    mix(color, mantle(), 0.35)
+                },
+                background,
+            )
+            .bold(),
+        );
+        let count = format!("{}", rows.len());
+        let count_w = text_width(&count);
+        let label_w = side_w.saturating_sub(5 + count_w + 2);
+        canvas.put(
+            side_x + 5,
+            row_y,
+            &truncate(label, label_w),
+            Style::new(
+                if selected && app.settings_focus_left {
+                    pink()
+                } else if selected {
+                    selected_fg()
+                } else {
+                    sub0()
+                },
+                background,
+            )
+            .bold(),
+        );
+        if count_w + 6 < side_w {
+            canvas.put(
+                side_x + side_w - count_w - 2,
+                row_y,
+                &count,
+                Style::new(if selected { color } else { surface2() }, background),
+            );
+        }
+        hits.push((
+            Hit::SettingTab(index),
+            Rect::new(side_x + 1, row_y, side_w - 2, 1),
+        ));
+    }
+
+    // 右栏：当前分类里的设置项喵~
+    let group = app.setting_group();
+    let right_border = if app.settings_focus_left {
+        surface1()
+    } else {
+        pink()
+    };
+    canvas.fill(right_x, top, right_w, panel_h, Style::new(txt(), mantle()));
+    canvas.border(
+        right_x,
+        top,
+        right_w,
+        panel_h,
+        "",
+        Style::new(right_border, mantle()),
+    );
+    let right_title = format!(" {} · {} 项 ", app.setting_category_label(), group.len());
+    canvas.put(
+        right_x + 2,
+        top,
+        &truncate(&right_title, right_w.saturating_sub(4)),
+        Style::new(
+            if app.settings_focus_left {
+                sub1()
+            } else {
+                pink()
+            },
+            mantle(),
+        )
+        .bold(),
+    );
+    let rows = app.settings_rows();
+    let list_top = top + 1;
+    let list_rows = panel_h.saturating_sub(2);
+    if list_rows == 0 {
+        return;
+    }
+    let position = group
+        .iter()
+        .position(|index| *index == app.setting_selected)
+        .unwrap_or(0);
+    let offset = position
+        .saturating_sub(list_rows / 2)
+        .min(group.len().saturating_sub(list_rows));
+    let inner_x = right_x + 2;
+    let inner_w = right_w.saturating_sub(4);
+    let arrows_w = 7;
+    let value_w = (inner_w / 3).clamp(8, 32);
+    let value_x = inner_x + inner_w.saturating_sub(arrows_w + value_w);
+    let label_w = inner_w.saturating_sub(value_w + arrows_w + 4);
+    for (row, &index) in group.iter().skip(offset).take(list_rows).enumerate() {
+        let row_y = list_top + row;
+        let Some((label, value)) = rows.get(index) else {
+            continue;
+        };
+        let selected = index == app.setting_selected;
+        let row_hover = hover == Some(Hit::SettingRow(index));
+        let background = if selected && !app.settings_focus_left {
+            surface0()
+        } else if selected {
+            mix(mantle(), surface0(), 0.7)
+        } else if row_hover {
+            mix(mantle(), surface0(), 0.55)
+        } else {
+            mantle()
+        };
+        if selected || row_hover {
+            canvas.fill(inner_x, row_y, inner_w, 1, Style::new(txt(), background));
         }
         hits.push((
             Hit::SettingRow(index),
-            Rect::new(x + 1, row_y, width - 2, 1),
+            Rect::new(inner_x, row_y, inner_w, 1),
         ));
-        let label_style = if selected {
-            Style::new(pink(), background).bold()
-        } else {
-            Style::new(accent(index), background)
-        };
-        canvas.put(x + 2, row_y, label, label_style);
-        let arrows_width = 8;
-        let value_width = width.saturating_sub(label_width() + arrows_width + 4);
         canvas.put(
-            x + 16,
+            inner_x,
             row_y,
-            &truncate(value, value_width),
-            Style::new(txt(), background),
+            if selected { "▌" } else { " " },
+            Style::new(if selected { pink() } else { mauve() }, background),
         );
-        if index + 2 >= rows.len() {
+        canvas.put(
+            inner_x + 2,
+            row_y,
+            &truncate(label, label_w),
+            Style::new(
+                if selected {
+                    pink()
+                } else {
+                    mix(lavender(), txt(), 0.35)
+                },
+                background,
+            )
+            .bold(),
+        );
+        canvas.put(
+            value_x,
+            row_y,
+            &truncate(value, value_w),
+            Style::new(if selected { selected_fg() } else { txt() }, background).bold(),
+        );
+        if matches!(index, 20 | 21 | 25) {
             canvas.put(
-                x + width - 7,
+                inner_x + inner_w - 2,
                 row_y,
                 "—",
                 Style::new(surface2(), background),
@@ -2344,46 +2576,27 @@ fn draw_settings(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut 
         }
         let left_hover = hover == Some(Hit::SettingLeft(index));
         let right_hover = hover == Some(Hit::SettingRight(index));
-        let left_style = if left_hover {
-            Style::new(pink(), surface0()).bold()
-        } else {
-            Style::new(overlay0(), background)
-        };
-        let right_style = if right_hover {
-            Style::new(pink(), surface0()).bold()
-        } else {
-            Style::new(overlay0(), background)
-        };
-        canvas.put(x + width - 7, row_y, "‹", left_style);
-        canvas.put(x + width - 4, row_y, "›", right_style);
+        canvas.put(
+            inner_x + inner_w - 6,
+            row_y,
+            "‹",
+            Style::new(if left_hover { pink() } else { overlay0() }, background).bold(),
+        );
+        canvas.put(
+            inner_x + inner_w - 3,
+            row_y,
+            "›",
+            Style::new(if right_hover { pink() } else { overlay0() }, background).bold(),
+        );
         hits.push((
             Hit::SettingLeft(index),
-            Rect::new(x + width - 7, row_y, 1, 1),
+            Rect::new(inner_x + inner_w - 6, row_y, 1, 1),
         ));
         hits.push((
             Hit::SettingRight(index),
-            Rect::new(x + width - 4, row_y, 1, 1),
+            Rect::new(inner_x + inner_w - 3, row_y, 1, 1),
         ));
     }
-    canvas.put(
-        x + 2,
-        y + height - 2,
-        "↑/↓ 选择 · ←/→ 调整 · 双击修改",
-        Style::new(overlay0(), mantle()),
-    );
-    let _ = modal_button(
-        canvas,
-        x + width.saturating_sub(12),
-        y + height - 2,
-        x + width - 2,
-        ModalButton::Close,
-        hover,
-        hits,
-    );
-}
-
-fn label_width() -> usize {
-    12
 }
 
 #[cfg(test)]

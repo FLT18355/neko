@@ -452,6 +452,7 @@ pub enum Hit {
     StatsBack,
     StatsClear,
     HomeFolders,
+    SettingTab(usize),
     SettingRow(usize),
     SettingLeft(usize),
     SettingRight(usize),
@@ -521,6 +522,7 @@ impl Hit {
             Hit::StatsBack => "返回上一页 · Esc",
             Hit::StatsClear => "清空收听统计 · x",
             Hit::HomeFolders => "打开全部页的文件夹",
+            Hit::SettingTab(_) => "切换到这类设置",
             Hit::SettingRow(_) => "单击选中 · 双击调整",
             Hit::SettingLeft(_) | Hit::SettingRight(_) => "点击调整",
             Hit::ModalRow(_) => "单击选中 · 双击确认",
@@ -810,12 +812,14 @@ pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEve
                         0
                     };
                     app.selected = index + offset;
+                    app.pulse_list(app.selected);
                     if ui.double_click(hit) {
                         app.play_selected();
                     }
                 }
                 Hit::FolderRow(index) => {
                     app.selected = index;
+                    app.pulse_list(app.selected);
                     if ui.double_click(hit) {
                         app.enter_folder(index);
                     }
@@ -945,7 +949,9 @@ pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEve
             }
             if let Some(modal) = app.modal {
                 match modal {
-                    crate::app::Modal::Settings => app.move_setting(1),
+                    crate::app::Modal::Settings => {
+                        app.settings_scroll(1, matches!(ui.hover, Some(Hit::SettingTab(_))));
+                    }
                     crate::app::Modal::Queue => {
                         app.queue_selected =
                             (app.queue_selected + 1).min(app.session.len().saturating_sub(1));
@@ -989,7 +995,9 @@ pub fn handle_mouse(app: &mut crate::app::App, ui: &mut UiState, mouse: MouseEve
             }
             if let Some(modal) = app.modal {
                 match modal {
-                    crate::app::Modal::Settings => app.move_setting(-1),
+                    crate::app::Modal::Settings => {
+                        app.settings_scroll(-1, matches!(ui.hover, Some(Hit::SettingTab(_))));
+                    }
                     crate::app::Modal::Queue => {
                         app.queue_selected = app.queue_selected.saturating_sub(1);
                     }
@@ -1033,18 +1041,26 @@ fn handle_modal_click(app: &mut crate::app::App, ui: &mut UiState, hit: Hit) {
                 app.close_modal();
             }
         }
+        Hit::SettingTab(index) => {
+            app.setting_category = index.min(crate::app::SETTING_GROUPS.len().saturating_sub(1));
+            app.setting_selected = app.setting_group()[0];
+            app.focus_settings_pane();
+        }
         Hit::SettingRow(index) => {
             app.setting_selected = index;
+            app.focus_settings_pane();
             if ui.double_click(hit) {
                 app.activate_setting(index);
             }
         }
         Hit::SettingLeft(index) => {
             app.setting_selected = index;
+            app.focus_settings_pane();
             app.adjust_setting(index, -1);
         }
         Hit::SettingRight(index) => {
             app.setting_selected = index;
+            app.focus_settings_pane();
             app.adjust_setting(index, 1);
         }
         Hit::ModalRow(index) => {

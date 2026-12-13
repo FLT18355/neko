@@ -677,16 +677,7 @@ fn draw_empty(
     let block = if show_art { art.len() + 2 } else { 2 };
     let mut y = list_top + rows.saturating_sub(block) / 2;
     if show_art {
-        for (row, line) in art.iter().enumerate() {
-            let text = line.trim_end();
-            let offset = inner_w.saturating_sub(text_width(text)) / 2;
-            canvas.put(
-                inner_x + offset,
-                y + row,
-                text,
-                Style::new(accent(row), mantle()).bold(),
-            );
-        }
+        draw_cat(canvas, inner_x, y, inner_w, &art, mantle());
         y += art.len();
     }
     let text = truncate(&message, inner_w);

@@ -727,6 +727,12 @@ impl App {
             Modal::DirAdd => self.input_clear(),
             Modal::Settings => {
                 self.setting_selected = self.setting_selected.min(self.settings_rows().len() - 1);
+                let category = super::SETTING_GROUPS
+                    .iter()
+                    .position(|(_, rows)| rows.contains(&self.setting_selected))
+                    .unwrap_or(0);
+                self.setting_category = category;
+                self.settings_focus_left = false;
                 self.input_clear();
             }
             Modal::Equalizer => {
@@ -1489,20 +1495,72 @@ impl App {
         ]
     }
 
-    pub(crate) fn move_setting(&mut self, delta: isize) {
-        let count = self.settings_rows().len();
-        let previous = self.setting_selected;
-        self.setting_selected = (self.setting_selected as isize + delta)
+    /// 当前分类里的设置行号喵~
+    pub(crate) fn setting_group(&self) -> &'static [usize] {
+        super::SETTING_GROUPS[self.setting_category.min(super::SETTING_GROUPS.len() - 1)].1
+    }
+
+    pub(crate) fn setting_category_label(&self) -> &'static str {
+        super::SETTING_GROUPS[self.setting_category.min(super::SETTING_GROUPS.len() - 1)].0
+    }
+
+    pub(crate) fn move_category(&mut self, delta: isize) {
+        let count = super::SETTING_GROUPS.len();
+        let next = (self.setting_category as isize + delta)
             .clamp(0, count.saturating_sub(1) as isize) as usize;
-        if self.setting_selected != previous {
-            self.setting_pulse = Some((self.setting_selected, Instant::now()));
+        if next != self.setting_category {
+            self.setting_category = next;
+            self.setting_selected = self.setting_group()[0];
+        }
+        self.settings_focus_left = true;
+    }
+
+    pub(crate) fn toggle_settings_focus(&mut self) {
+        self.settings_focus_left = !self.settings_focus_left;
+    }
+
+    pub(crate) fn focus_settings_pane(&mut self) {
+        self.settings_focus_left = false;
+    }
+
+    pub(crate) fn select_setting_edge(&mut self, last: bool) {
+        let group = self.setting_group();
+        let index = if last { group.len() - 1 } else { 0 };
+        self.setting_selected = group[index];
+    }
+
+    pub(crate) fn select_category_edge(&mut self, last: bool) {
+        self.setting_category = if last {
+            super::SETTING_GROUPS.len() - 1
+        } else {
+            0
+        };
+        self.setting_selected = self.setting_group()[0];
+        self.settings_focus_left = true;
+    }
+
+    pub(crate) fn move_setting(&mut self, delta: isize) {
+        let group = self.setting_group();
+        let position = group
+            .iter()
+            .position(|index| *index == self.setting_selected)
+            .unwrap_or(0);
+        let next =
+            (position as isize + delta).clamp(0, group.len().saturating_sub(1) as isize) as usize;
+        self.setting_selected = group[next];
+        self.settings_focus_left = false;
+    }
+
+    /// 滚轮按鼠标所在栏滚动，别让右栏怎么滚都在切分类喵~
+    pub(crate) fn settings_scroll(&mut self, delta: isize, over_categories: bool) {
+        if over_categories {
+            self.move_category(delta);
+        } else {
+            self.move_setting(delta);
         }
     }
 
     pub(crate) fn adjust_setting(&mut self, index: usize, delta: isize) {
-        if delta != 0 {
-            self.setting_pulse = Some((index, Instant::now()));
-        }
         match index {
             0 => {
                 if delta != 0 {

@@ -13,8 +13,18 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub(crate) const MODES: [&str; 4] = ["order", "loop", "single", "shuffle"];
-/// 设置项调整后的高亮脉冲时长。
-pub(crate) const SETTING_PULSE: Duration = Duration::from_millis(360);
+/// 列表选中项移动后的高亮脉冲时长喵~
+pub(crate) const LIST_PULSE: Duration = Duration::from_millis(360);
+/// 设置页左侧分类，右侧是 `settings_rows()` 的下标喵~
+pub(crate) const SETTING_GROUPS: [(&str, &[usize]); 7] = [
+    ("播放与音效", &[1, 2, 3, 4, 5, 6, 7, 9, 10, 16]),
+    ("音频输出", &[18]),
+    ("界面外观", &[11, 12, 13]),
+    ("曲库管理", &[0, 8, 26, 19]),
+    ("启动行为", &[14, 15, 17]),
+    ("下载设置", &[22, 23, 24, 25]),
+    ("文件位置", &[20, 21]),
+];
 /// 底部提示淡入时长。
 pub(crate) const TOAST_FADE: Duration = Duration::from_millis(280);
 pub(crate) const EQ_BANDS: [f64; 10] = [
@@ -104,7 +114,12 @@ pub struct App {
     pub(crate) modal_anim: f32,
     modal_anim_from: f32,
     modal_anim_at: Instant,
-    pub(crate) setting_pulse: Option<(usize, Instant)>,
+    /// 设置页左侧选中的分类，和右侧设置行分开喵~
+    pub(crate) setting_category: usize,
+    /// 设置页焦点是否在左侧分类栏。
+    pub(crate) settings_focus_left: bool,
+    /// 音乐列表移动时的渐隐高亮。
+    pub(crate) list_pulse: Option<(usize, Instant)>,
     pub(crate) input: String,
     pub(crate) input_cursor: usize,
     pub(crate) modal_scroll: usize,
@@ -340,11 +355,13 @@ impl App {
             modal_anim: 1.0,
             modal_anim_from: 1.0,
             modal_anim_at: Instant::now(),
-            setting_pulse: None,
+            setting_category: 0,
+            settings_focus_left: false,
+            list_pulse: None,
             input: String::new(),
             input_cursor: 0,
             modal_scroll: 0,
-            setting_selected: 0,
+            setting_selected: 1,
             quit: false,
             last_path: None,
             last_skip: None,
@@ -538,10 +555,10 @@ impl App {
             }
         }
         if self
-            .setting_pulse
-            .is_some_and(|(_, at)| at.elapsed() >= SETTING_PULSE)
+            .list_pulse
+            .is_some_and(|(_, at)| at.elapsed() >= LIST_PULSE)
         {
-            self.setting_pulse = None;
+            self.list_pulse = None;
         }
         // 界面按帧刷新，mpv 属性读取仍限在 ~8 次/秒，避免 IPC 拖慢动画
         if now.duration_since(self.refreshed_at).as_millis() >= 120 {
@@ -641,11 +658,11 @@ impl App {
         self.toast = Some((message.into(), Instant::now()));
     }
 
-    /// 需要高频重绘的状态：弹窗动画、设置项脉冲、吐司淡入。
+    /// 需要高频重绘的状态：弹窗动画、列表脉冲、吐司淡入。
     pub fn animating(&self) -> bool {
         (self.modal.is_some() && self.modal_anim < 1.0)
             || self.modal_closing.is_some()
-            || self.setting_pulse.is_some()
+            || self.list_pulse.is_some()
             || self
                 .toast
                 .as_ref()
@@ -860,6 +877,11 @@ impl App {
         self.set_view(next);
     }
 
+    /// 点亮刚移动到的列表行，画面上会闪一下再淡下去喵~
+    pub(crate) fn pulse_list(&mut self, index: usize) {
+        self.list_pulse = Some((index, Instant::now()));
+    }
+
     pub(crate) fn move_selection(&mut self, delta: isize) {
         if self.view == "home" {
             let count = self.home_recent_count();
@@ -876,7 +898,11 @@ impl App {
             self.selected = 0;
             return;
         }
+        let previous = self.selected;
         self.selected = (self.selected as isize + delta).clamp(0, count as isize - 1) as usize;
+        if self.selected != previous {
+            self.pulse_list(self.selected);
+        }
     }
 
     pub(crate) fn select_edge(&mut self, last: bool) {
@@ -890,6 +916,7 @@ impl App {
         let count = self.row_count();
         if count > 0 {
             self.selected = if last { count - 1 } else { 0 };
+            self.pulse_list(self.selected);
         }
     }
 

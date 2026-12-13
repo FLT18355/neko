@@ -7,6 +7,22 @@ use crate::app::App;
 use crate::clock;
 use crate::library;
 
+/// 猫猫 ASCII 整块居中，别让每行各自跑偏喵~
+pub(crate) fn draw_cat(
+    canvas: &mut Canvas,
+    x: usize,
+    y: usize,
+    width: usize,
+    lines: &[&str],
+    bg: Rgb,
+) {
+    let art_w = lines.iter().map(|line| text_width(line)).max().unwrap_or(0);
+    let left = x + width.saturating_sub(art_w) / 2;
+    for (row, line) in lines.iter().enumerate() {
+        canvas.put(left, y + row, line, Style::new(accent(row), bg).bold());
+    }
+}
+
 pub fn render(canvas: &mut Canvas, app: &App, hover: Option<Hit>, hits: &mut Vec<(Hit, Rect)>) {
     let width = canvas.width();
     let height = canvas.height();
@@ -285,16 +301,7 @@ fn draw_library(
     if total == 0 {
         let art = ["   /\\_/\\   ", "  ( o.o )  ", "   > ^ <   "];
         let start = top + height.saturating_sub(art.len() + 3) / 2;
-        for (row, line) in art.iter().enumerate() {
-            let text = line.trim_end();
-            let offset = (width.saturating_sub(text_width(text))) / 2;
-            canvas.put(
-                x + offset,
-                start + row,
-                text,
-                Style::new(accent(row), mantle()).bold(),
-            );
-        }
+        draw_cat(canvas, x, start, width, &art, mantle());
         let hint = "空空的喵…按 o 换个目录";
         let offset = (width.saturating_sub(text_width(hint))) / 2;
         canvas.put(
@@ -320,12 +327,26 @@ fn draw_library(
             let folder = &app.folder_entries[index];
             let hovered = hover == Some(Hit::FolderRow(index));
             let play_hover = hover == Some(Hit::FolderPlay(index));
+            let pulse = app
+                .list_pulse
+                .filter(|(pulse_index, _)| *pulse_index == index)
+                .map(|(_, at)| {
+                    1.0 - (at.elapsed().as_secs_f32() / crate::app::LIST_PULSE.as_secs_f32())
+                        .min(1.0)
+                })
+                .unwrap_or(0.0);
             let background = if app.transparent {
                 mantle()
             } else if selected {
-                surface0()
+                if pulse > 0.0 {
+                    mix(surface0(), accent(index), pulse as f64 * 0.45)
+                } else {
+                    surface0()
+                }
             } else if hovered {
                 mix(mantle(), surface0(), 0.5)
+            } else if pulse > 0.0 {
+                mix(mantle(), surface0(), pulse as f64 * 0.75)
             } else if index % 2 == 0 {
                 mix(mantle(), surface0(), 0.22)
             } else {
@@ -341,12 +362,19 @@ fn draw_library(
                 y,
                 if selected {
                     "▌"
-                } else if hovered {
+                } else if hovered || pulse > 0.0 {
                     "▏"
                 } else {
                     " "
                 },
-                Style::new(if selected { pink() } else { mauve() }, background),
+                Style::new(
+                    if selected {
+                        pink()
+                    } else {
+                        mix(mauve(), pink(), pulse as f64)
+                    },
+                    background,
+                ),
             );
             let icon = if folder.parent { "↑" } else { FOLDER };
             canvas.put(
@@ -373,6 +401,8 @@ fn draw_library(
                 Style::new(
                     if selected || hovered {
                         selected_fg()
+                    } else if pulse > 0.0 {
+                        mix(sub1(), selected_fg(), pulse as f64)
                     } else {
                         sub1()
                     },
@@ -411,12 +441,25 @@ fn draw_library(
         let track = &app.tracks[app.visible[track_index]];
         let hovered = hover == Some(Hit::Row(track_index));
         let playing = current.as_ref() == Some(&track.path);
+        let pulse = app
+            .list_pulse
+            .filter(|(pulse_index, _)| *pulse_index == index)
+            .map(|(_, at)| {
+                1.0 - (at.elapsed().as_secs_f32() / crate::app::LIST_PULSE.as_secs_f32()).min(1.0)
+            })
+            .unwrap_or(0.0);
         let background = if app.transparent {
             mantle()
         } else if selected {
-            surface0()
+            if pulse > 0.0 {
+                mix(surface0(), accent(index), pulse as f64 * 0.45)
+            } else {
+                surface0()
+            }
         } else if hovered {
             mix(mantle(), surface0(), 0.5)
+        } else if pulse > 0.0 {
+            mix(mantle(), surface0(), pulse as f64 * 0.75)
         } else if playing {
             // 播放中的行带一点粉色呼吸感喵~
             mix(mantle(), pink(), 0.10)
@@ -433,12 +476,19 @@ fn draw_library(
             y,
             if selected {
                 "▌"
-            } else if hovered {
+            } else if hovered || pulse > 0.0 {
                 "▏"
             } else {
                 " "
             },
-            Style::new(if selected { pink() } else { mauve() }, background),
+            Style::new(
+                if selected {
+                    pink()
+                } else {
+                    mix(mauve(), pink(), pulse as f64)
+                },
+                background,
+            ),
         );
         // 播放中的行用四帧小电平跳动代替静态音符
         let meter = if playing && !app.mpv.state.pause {
@@ -474,6 +524,8 @@ fn draw_library(
             Style::new(pink(), background).bold()
         } else if selected || hovered {
             Style::new(selected_fg(), background).bold()
+        } else if pulse > 0.0 {
+            Style::new(mix(txt(), selected_fg(), pulse as f64), background).bold()
         } else {
             Style::new(txt(), background)
         };
